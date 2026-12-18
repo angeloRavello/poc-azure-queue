@@ -1,0 +1,11 @@
+# Load test profile, combined with local: -Dquarkus.profile=local,load
+# The greeting stub answers after a random delay between 200 and 800 ms.
+quarkus:
+  wiremock:
+    devservices:
+      files-mapping: src/test/resources/wiremock-load
+  log:
+    category:
+      "pe.aravello":
+        # DEBUG would log every message twice; at load test rates that is noise and cost.
+        level: INFO
