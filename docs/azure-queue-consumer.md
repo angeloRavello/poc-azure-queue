@@ -11,7 +11,8 @@ No queue consumer is "the best" in the abstract. This one is the best fit for th
 | Azure Storage Queue, official SDK, no Camel | Azure Storage Queue has no push mode, so the consumer must **poll**. |
 | Several replicas consume the same queue | Rely on Azure's **visibility timeout** for competing consumers, and accept **at-least-once** delivery. |
 | 2 CPUs and 1.5 GiB per pod | **Bound** the work in flight and never hold messages that cannot be processed yet. |
-| Work is I/O bound (one REST call plus one queue write) | Use many cheap threads: **virtual threads**. |
+| Work is I/O bound (one REST call plus one queue write) | Block on I/O in a **bounded pool of platform threads**, one message per thread. |
+| Runtime is **Java 21** | **No virtual threads**: on Java 21 they pin their carrier inside `synchronized` (see section 7). |
 | Logs must be correlated per message | Process each message **end to end on one thread**, so the logging MDC stays valid. |
 | Kubernetes stops pods at any time | **Graceful shutdown** that finishes in-flight work within a deadline. |
 
@@ -32,7 +33,7 @@ Together these give **competing consumers for free**: replicas never coordinate 
                        └───────────────────────────────────────────────────┘
                              ▲ acquire                      │ release
                              │                              ▼
-StartupEvent ──► queue01-poller (1 virtual thread)     queue01-worker-N (1 virtual thread per message)
+StartupEvent ──► queue01-poller (1 platform thread)    queue01-worker-N (fixed pool of `concurrency` threads)
                   loop:                                  handle(message):
                    1. reserve k permits                    open MDC(messageId)
                    2. receive(k) from Azure                  poison? → delete
@@ -42,7 +43,7 @@ StartupEvent ──► queue01-poller (1 virtual thread)     queue01-worker-N (1
 ```
 
 - **One poller** talks to Azure to fetch messages. A single fetcher keeps the number of receive calls low and makes permit accounting simple.
-- **One virtual thread per message** runs the whole flow: use case, REST call, publish, delete. Virtual threads cost a few KB each, so a thread per message is cheap and the code stays plain blocking Java.
+- **One worker thread per message** runs the whole flow: use case, REST call, publish, delete. Workers come from a fixed pool of `worker.concurrency` platform threads. The semaphore never lets more messages in than the pool has threads, so the pool's queue stays empty and no message waits hidden in memory.
 - **A semaphore is the only concurrency control.** Its permits are the processing slots of the pod (`worker.concurrency`, default 16).
 
 ## 3. Code walkthrough
@@ -52,9 +53,9 @@ StartupEvent ──► queue01-poller (1 virtual thread)     queue01-worker-N (1
 ```java
 void onStart(@Observes StartupEvent event) {
     permits = new Semaphore(config.concurrency());
-    workers = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("queue01-worker-", 0).factory());
+    workers = Executors.newFixedThreadPool(config.concurrency(), Thread.ofPlatform().name("queue01-worker-", 0).factory());
     running.set(true);
-    poller = Thread.ofVirtual().name("queue01-poller").start(this::pollLoop);
+    poller = Thread.ofPlatform().name("queue01-poller").start(this::pollLoop);
 }
 ```
 
@@ -212,12 +213,13 @@ The worker serves no HTTP API, so `quarkus.http.host-enabled=false` keeps the ma
 
 ## 4. Cases covered
 
-Each case is verified in `AzureQueueConsumerTest` (20 tests) and `QueueConsumerHealthCheckTest`, with 100% instruction, line, branch and method coverage.
+Each case is verified in `AzureQueueConsumerTest` (21 tests) and `QueueConsumerHealthCheckTest`, with 100% instruction, line, branch and method coverage.
 
 | Case | Behavior | Test |
 |---|---|---|
 | Normal message | Domain context built, use case called, message deleted | `processesMessageWithItsContextAndDeletesIt` |
 | Log correlation | `messageId` in the MDC during processing | `processesMessageWithItsContextAndDeletesIt` |
+| Worker threads | Messages run on named platform threads, never virtual threads | `processesMessagesOnPlatformThreads` |
 | Log correlation on failure | `messageId` still in the MDC when the error is logged | `failureIsLoggedWithMessageIdInMdc` |
 | Use case fails | Message kept for retry; its slot is released | `keepsMessageWhenProcessingFailsAndReleasesItsSlot` |
 | Poison message | Deleted without calling the use case | `discardsPoisonMessageWithoutProcessingIt` |
@@ -244,7 +246,7 @@ Each case is verified in `AzureQueueConsumerTest` (20 tests) and `QueueConsumerH
 - **No message is lost because of a crash.** Deleting only after success means a crash, an OOM kill or a forced shutdown leads to redelivery, not loss.
 - **Bounded memory and CPU.** At most `concurrency` messages are in flight per pod, and the poller never holds messages it cannot process. With 64 KB maximum per message, the payloads in memory are negligible within 1.5 GiB.
 - **Backpressure built in.** When the pod is saturated, it stops receiving. Other replicas take the load.
-- **Plain blocking code.** The use case, the REST client and the publisher are simple sequential Java. Virtual threads give the scalability of async code without callbacks, `Mono` or `Uni`.
+- **Plain blocking code.** The use case, the REST client and the publisher are simple sequential Java, without callbacks, `Mono` or `Uni`. A bounded thread pool is enough for the concurrency an I/O-bound pod with 2 CPUs needs.
 - **Reliable log correlation.** One message runs on one thread, so the MDC needs no propagation.
 - **Clean architecture boundary.** The consumer is the only class that knows Azure messages. The use case receives a domain record and signals the result with an exception. Moving to Kafka means writing another adapter, not touching the use case.
 - **Testable.** The consumer can be driven directly (`onStart`/`onStop`) with mocks, including concurrency and shutdown races.
@@ -263,7 +265,7 @@ These are deliberate trade-offs or known gaps. Each one lists what would change 
 | **No ordering** | Messages are processed in parallel and retries come back later. | Azure Storage Queue does not guarantee order anyway. If order matters, use Service Bus sessions or Kafka partitions. |
 | **Immediate retries** | A failed message is retried as soon as its visibility timeout expires. There is no growing delay between attempts. | On failure, call `updateMessage` with a visibility timeout that grows with `dequeueCount`. |
 | **One poller per queue** | A single receive call per cycle limits the throughput of one pod to roughly 32 messages per round trip. | Enough for this workload. For more throughput, scale replicas (for example with KEDA on queue length) before adding pollers. |
-| **Virtual thread pinning on Java 21** | On Java 21, a virtual thread that blocks inside a `synchronized` block pins its carrier thread. With 2 CPUs there are only 2 carriers by default. Heavy pinning in a library would reduce real concurrency. | Watch for it with `-Djdk.tracePinnedThreads=full`. Java 24 and later remove this limitation (JEP 491). |
+| **One platform thread per in-flight message** | Each worker reserves a thread stack (about 1 MiB of address space, committed only as used). Fine at the default of 16 and up to a few hundred, but `concurrency` cannot grow to thousands. | Scale with replicas first. On Java 24 or later, virtual threads would lift this limit (see section 7). |
 
 ## 7. Alternatives considered
 
@@ -272,6 +274,6 @@ These are deliberate trade-offs or known gaps. Each one lists what would change 
 | **Apache Camel (`camel-quarkus-azure-storage-queue`)** | Excluded by a project requirement. It also hides the receive and delete semantics this proof of concept wants to make explicit. |
 | **SmallRye Reactive Messaging** | The idiomatic Quarkus way for Kafka or AMQP, but it has no official Azure Storage Queue connector. Writing a custom connector is more work than this consumer, for no gain. |
 | **`@Scheduled` polling (quarkus-scheduler)** | The poll rate is tied to a timer instead of the free capacity. Overlapping runs need extra care, and graceful drain on shutdown is harder. It does not reserve slots before receiving. |
-| **Async SDK (`QueueAsyncClient`) with Reactor** | Non-blocking and efficient, but it mixes Reactor with Quarkus's Mutiny. Each step may run on a different thread, so the MDC needs explicit propagation, and the code is harder to read and test. Virtual threads give similar scalability for this I/O-bound load with plain code. |
-| **Fixed pool of platform threads** | It works, and with 16 threads the memory cost is acceptable. Virtual threads make raising `concurrency` almost free, and the code is the same. |
+| **Async SDK (`QueueAsyncClient`) with Reactor** | Non-blocking and efficient, but it mixes Reactor with Quarkus's Mutiny. Each step may run on a different thread, so the MDC needs explicit propagation, and the code is harder to read and test. Blocking code on a bounded thread pool gives enough throughput for this I/O-bound load with plain code. |
+| **Virtual threads** | The deployment runs on Java 21. There, a virtual thread that blocks inside a `synchronized` block, or in a native call, pins its carrier thread. With 2 CPUs there are only 2 carriers, so two pinned threads in any library (Azure SDK, REST client, logging) would stall the whole pod. JEP 491 removes the `synchronized` case only from Java 24. On Java 24 or later, switching back means changing one line in `onStart`, to `Executors.newThreadPerTaskExecutor(Thread.ofVirtual()...)`. |
 | **Azure Functions or KEDA-only scaling** | These are platform choices, not consumer designs. Functions is a different runtime. KEDA complements this consumer by scaling replicas on queue length. |

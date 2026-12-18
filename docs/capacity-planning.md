@@ -47,6 +47,7 @@ C_pod = concurrency / W          (messages per second)
 | Azure queue | Total messages per second across all replicas | 2,000 msg/s per queue, 20,000 msg/s per storage account (1 KiB messages) |
 | Poller | One receive call returns at most 32 messages | About `32 / receive_latency`. With 30 ms per receive, roughly 1,000 msg/s per pod, far above `C_pod` here |
 | Visibility timeout | `W_p99 < worker.visibility-timeout` | If `W` grows under load, messages reappear while still in progress and are processed twice |
+| Worker threads | One platform thread per unit of `concurrency` | Fine up to a few hundred threads in 1.5 GiB. Beyond that, add replicas instead (virtual threads are not used on Java 21) |
 
 ### 2.3 Worked example
 
@@ -181,7 +182,7 @@ JAVA_OPTS="-XX:MaxRAMPercentage=75 -XX:ActiveProcessorCount=2"
 ```
 
 - **`MaxRAMPercentage=75`**: the JVM's default heap is only 25% of the container memory, which would be about 384 MiB out of 1.5 GiB. 75% leaves room for metaspace, thread stacks, direct buffers and the JDK HTTP client. Some base images, such as the Red Hat OpenJDK images used by Quarkus, already set their own percentage; check `-XX:+PrintFlagsFinal` once.
-- **`ActiveProcessorCount=2`**: the JVM sizes GC threads, the common pool and the carrier threads for virtual threads from the CPU count it detects. With a CPU limit it reads the limit. **Without a CPU limit it can see all the node's cores**, for example 16, and oversize every pool. Pin it to the request.
+- **`ActiveProcessorCount=2`**: the JVM sizes GC threads, the common pool and other internal pools from the CPU count it detects. With a CPU limit it reads the limit. **Without a CPU limit it can see all the node's cores**, for example 16, and oversize every pool. Pin it to the request.
 
 ### 5.3 Is 2 CPUs and 1.5 GiB the right size?
 

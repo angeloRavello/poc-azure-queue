@@ -11,7 +11,8 @@ Ningún consumidor de colas es "el mejor" en abstracto. Este es el que mejor se 
 | Azure Storage Queue, SDK oficial, sin Camel | Azure Storage Queue no tiene modo push, así que el consumidor debe hacer **polling**. |
 | Varias réplicas consumen la misma cola | Se apoya en el **visibility timeout** de Azure para los consumidores competidores, y acepta la entrega **at-least-once** (al menos una vez). |
 | 2 CPU y 1.5 GiB por pod | **Acotar** el trabajo en curso y nunca retener mensajes que todavía no se pueden procesar. |
-| El trabajo está limitado por I/O (una llamada REST y una escritura en cola) | Usar muchos hilos baratos: **hilos virtuales**. |
+| El trabajo está limitado por I/O (una llamada REST y una escritura en cola) | Bloquear en I/O dentro de un **pool acotado de hilos de plataforma**, un mensaje por hilo. |
+| El runtime es **Java 21** | **Sin hilos virtuales**: en Java 21 fijan su hilo portador dentro de `synchronized` (ver la sección 7). |
 | Los logs deben correlacionarse por mensaje | Procesar cada mensaje **de principio a fin en un solo hilo**, para que el MDC del logging siga siendo válido. |
 | Kubernetes detiene los pods en cualquier momento | **Apagado ordenado** que termina el trabajo en curso dentro de un plazo. |
 
@@ -32,7 +33,7 @@ En conjunto, esto da **consumidores competidores sin costo**: las réplicas nunc
                        └───────────────────────────────────────────────────┘
                              ▲ acquire                      │ release
                              │                              ▼
-StartupEvent ──► queue01-poller (1 virtual thread)     queue01-worker-N (1 virtual thread per message)
+StartupEvent ──► queue01-poller (1 platform thread)    queue01-worker-N (fixed pool of `concurrency` threads)
                   loop:                                  handle(message):
                    1. reserve k permits                    open MDC(messageId)
                    2. receive(k) from Azure                  poison? → delete
@@ -42,7 +43,7 @@ StartupEvent ──► queue01-poller (1 virtual thread)     queue01-worker-N (1
 ```
 
 - **Un solo poller** habla con Azure para obtener mensajes. Un único consumidor de la cola mantiene bajo el número de llamadas de recepción y hace simple la contabilidad de permisos.
-- **Un hilo virtual por mensaje** ejecuta todo el flujo: caso de uso, llamada REST, publicación, eliminación. Los hilos virtuales cuestan unos pocos KB cada uno, así que un hilo por mensaje es barato y el código sigue siendo Java bloqueante simple.
+- **Un hilo worker por mensaje** ejecuta todo el flujo: caso de uso, llamada REST, publicación, eliminación. Los workers salen de un pool fijo de `worker.concurrency` hilos de plataforma. El semáforo nunca deja entrar más mensajes que hilos tiene el pool, así que la cola del pool queda vacía y ningún mensaje espera oculto en memoria.
 - **Un semáforo es el único control de concurrencia.** Sus permisos son los espacios de procesamiento del pod (`worker.concurrency`, por defecto 16).
 
 ## 3. Recorrido por el código
@@ -52,9 +53,9 @@ StartupEvent ──► queue01-poller (1 virtual thread)     queue01-worker-N (1
 ```java
 void onStart(@Observes StartupEvent event) {
     permits = new Semaphore(config.concurrency());
-    workers = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("queue01-worker-", 0).factory());
+    workers = Executors.newFixedThreadPool(config.concurrency(), Thread.ofPlatform().name("queue01-worker-", 0).factory());
     running.set(true);
-    poller = Thread.ofVirtual().name("queue01-poller").start(this::pollLoop);
+    poller = Thread.ofPlatform().name("queue01-poller").start(this::pollLoop);
 }
 ```
 
@@ -212,12 +213,13 @@ El worker no expone ninguna API HTTP, así que `quarkus.http.host-enabled=false`
 
 ## 4. Casos cubiertos
 
-Cada caso está verificado en `AzureQueueConsumerTest` (20 pruebas) y `QueueConsumerHealthCheckTest`, con 100% de cobertura de instrucciones, líneas, ramas y métodos.
+Cada caso está verificado en `AzureQueueConsumerTest` (21 pruebas) y `QueueConsumerHealthCheckTest`, con 100% de cobertura de instrucciones, líneas, ramas y métodos.
 
 | Caso | Comportamiento | Prueba |
 |---|---|---|
 | Mensaje normal | Se construye el contexto de dominio, se llama al caso de uso, se elimina el mensaje | `processesMessageWithItsContextAndDeletesIt` |
 | Correlación de logs | `messageId` en el MDC durante el procesamiento | `processesMessageWithItsContextAndDeletesIt` |
+| Hilos worker | Los mensajes corren en hilos de plataforma con nombre, nunca en hilos virtuales | `processesMessagesOnPlatformThreads` |
 | Correlación de logs ante una falla | `messageId` sigue en el MDC cuando se registra el error | `failureIsLoggedWithMessageIdInMdc` |
 | Falla el caso de uso | El mensaje se conserva para reintento; su espacio se libera | `keepsMessageWhenProcessingFailsAndReleasesItsSlot` |
 | Mensaje poison | Se elimina sin llamar al caso de uso | `discardsPoisonMessageWithoutProcessingIt` |
@@ -244,7 +246,7 @@ Cada caso está verificado en `AzureQueueConsumerTest` (20 pruebas) y `QueueCons
 - **Ningún mensaje se pierde por una caída.** Eliminar solo después del éxito significa que una caída, un OOM kill o un apagado forzado llevan a una nueva entrega, no a una pérdida.
 - **Memoria y CPU acotadas.** Como máximo hay `concurrency` mensajes en curso por pod, y el poller nunca retiene mensajes que no puede procesar. Con un máximo de 64 KB por mensaje, los payloads en memoria son insignificantes dentro de 1.5 GiB.
 - **Contrapresión (backpressure) integrada.** Cuando el pod se satura, deja de recibir. Las otras réplicas absorben la carga.
-- **Código bloqueante simple.** El caso de uso, el cliente REST y el publicador son Java secuencial simple. Los hilos virtuales dan la escalabilidad del código asíncrono sin callbacks, `Mono` ni `Uni`.
+- **Código bloqueante simple.** El caso de uso, el cliente REST y el publicador son Java secuencial simple, sin callbacks, `Mono` ni `Uni`. Un pool de hilos acotado alcanza para la concurrencia que necesita un pod limitado por I/O con 2 CPU.
 - **Correlación de logs confiable.** Un mensaje corre en un solo hilo, así que el MDC no necesita propagación.
 - **Límite limpio de la arquitectura.** El consumidor es la única clase que conoce los mensajes de Azure. El caso de uso recibe un record de dominio y señala el resultado con una excepción. Migrar a Kafka significa escribir otro adaptador, sin tocar el caso de uso.
 - **Fácil de probar.** El consumidor se puede manejar directamente (`onStart`/`onStop`) con mocks, incluidas las condiciones de carrera de concurrencia y apagado.
@@ -263,7 +265,7 @@ Son compromisos deliberados o brechas conocidas. Cada uno indica qué lo cambiar
 | **Sin orden** | Los mensajes se procesan en paralelo y los reintentos regresan más tarde. | Azure Storage Queue no garantiza orden de todos modos. Si el orden importa, usar sesiones de Service Bus o particiones de Kafka. |
 | **Reintentos inmediatos** | Un mensaje fallido se reintenta en cuanto expira su visibility timeout. No hay una demora creciente entre intentos. | Ante una falla, llamar a `updateMessage` con un visibility timeout que crezca con `dequeueCount`. |
 | **Un poller por cola** | Una sola llamada de recepción por ciclo limita el throughput de un pod a unos 32 mensajes por viaje de ida y vuelta. | Suficiente para esta carga. Para más throughput, escalar réplicas (por ejemplo con KEDA según el largo de la cola) antes de agregar pollers. |
-| **Pinning de hilos virtuales en Java 21** | En Java 21, un hilo virtual que se bloquea dentro de un bloque `synchronized` fija (pin) su hilo portador. Con 2 CPU hay solo 2 portadores por defecto. Un pinning intenso en una librería reduciría la concurrencia real. | Vigilarlo con `-Djdk.tracePinnedThreads=full`. Java 24 y posteriores eliminan esta limitación (JEP 491). |
+| **Un hilo de plataforma por mensaje en curso** | Cada worker reserva un stack de hilo (cerca de 1 MiB de espacio de direcciones, que se ocupa solo a medida que se usa). Está bien con el valor por defecto de 16 y hasta unos cientos, pero `concurrency` no puede crecer a miles. | Escalar primero con réplicas. En Java 24 o posterior, los hilos virtuales levantarían este límite (ver la sección 7). |
 
 ## 7. Alternativas consideradas
 
@@ -272,6 +274,6 @@ Son compromisos deliberados o brechas conocidas. Cada uno indica qué lo cambiar
 | **Apache Camel (`camel-quarkus-azure-storage-queue`)** | Excluida por un requisito del proyecto. Además oculta la semántica de recibir y eliminar que esta prueba de concepto quiere dejar explícita. |
 | **SmallRye Reactive Messaging** | Es la forma idiomática de Quarkus para Kafka o AMQP, pero no tiene un conector oficial de Azure Storage Queue. Escribir un conector propio es más trabajo que este consumidor, sin ningún beneficio. |
 | **Polling con `@Scheduled` (quarkus-scheduler)** | La frecuencia del polling queda atada a un temporizador en lugar de a la capacidad libre. Las ejecuciones que se solapan requieren cuidado adicional, y el drenado ordenado al apagar es más difícil. No reserva espacios antes de recibir. |
-| **SDK asíncrono (`QueueAsyncClient`) con Reactor** | No bloqueante y eficiente, pero mezcla Reactor con el Mutiny de Quarkus. Cada paso puede ejecutarse en un hilo distinto, así que el MDC necesita propagación explícita, y el código es más difícil de leer y probar. Los hilos virtuales dan una escalabilidad similar para esta carga limitada por I/O con código simple. |
-| **Pool fijo de hilos de plataforma** | Funciona, y con 16 hilos el costo de memoria es aceptable. Los hilos virtuales hacen que subir `concurrency` sea casi gratis, y el código es el mismo. |
+| **SDK asíncrono (`QueueAsyncClient`) con Reactor** | No bloqueante y eficiente, pero mezcla Reactor con el Mutiny de Quarkus. Cada paso puede ejecutarse en un hilo distinto, así que el MDC necesita propagación explícita, y el código es más difícil de leer y probar. El código bloqueante sobre un pool de hilos acotado da suficiente throughput para esta carga limitada por I/O con código simple. |
+| **Hilos virtuales** | El despliegue corre en Java 21. Ahí, un hilo virtual que se bloquea dentro de un bloque `synchronized`, o en una llamada nativa, fija (pin) su hilo portador. Con 2 CPU hay solo 2 portadores, así que dos hilos fijados en cualquier librería (SDK de Azure, cliente REST, logging) frenarían el pod entero. El JEP 491 elimina el caso de `synchronized` recién desde Java 24. En Java 24 o posterior, volver a usarlos significa cambiar una línea en `onStart`, a `Executors.newThreadPerTaskExecutor(Thread.ofVirtual()...)`. |
 | **Azure Functions o escalado solo con KEDA** | Son decisiones de plataforma, no diseños de consumidor. Functions es un runtime distinto. KEDA complementa este consumidor escalando réplicas según el largo de la cola. |

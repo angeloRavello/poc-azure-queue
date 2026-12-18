@@ -47,6 +47,7 @@ C_pod = concurrency / W          (messages per second)
 | Cola de Azure | Total de mensajes por segundo entre todas las réplicas | 2,000 msg/s por cola, 20,000 msg/s por cuenta de almacenamiento (mensajes de 1 KiB) |
 | Poller | Una llamada de recepción devuelve como máximo 32 mensajes | Aproximadamente `32 / receive_latency`. Con 30 ms por recepción, cerca de 1,000 msg/s por pod, muy por encima de `C_pod` aquí |
 | Visibility timeout | `W_p99 < worker.visibility-timeout` | Si `W` crece bajo carga, los mensajes reaparecen mientras aún están en proceso y se procesan dos veces |
+| Hilos worker | Un hilo de plataforma por unidad de `concurrency` | Está bien hasta unos cientos de hilos en 1.5 GiB. Más allá, agrega réplicas (en Java 21 no se usan hilos virtuales) |
 
 ### 2.3 Ejemplo resuelto
 
@@ -181,7 +182,7 @@ JAVA_OPTS="-XX:MaxRAMPercentage=75 -XX:ActiveProcessorCount=2"
 ```
 
 - **`MaxRAMPercentage=75`**: el heap por defecto de la JVM es solo 25% de la memoria del contenedor, que serían unos 384 MiB de 1.5 GiB. El 75% deja espacio para metaspace, stacks de hilos, buffers directos y el cliente HTTP del JDK. Algunas imágenes base, como las imágenes de Red Hat OpenJDK que usa Quarkus, ya definen su propio porcentaje; revisa `-XX:+PrintFlagsFinal` una vez.
-- **`ActiveProcessorCount=2`**: la JVM dimensiona los hilos del GC, el common pool y los hilos portadores de los hilos virtuales según la cantidad de CPU que detecta. Con un limit de CPU, lee ese limit. **Sin un limit de CPU puede ver todos los núcleos del nodo**, por ejemplo 16, y sobredimensionar todos los pools. Fíjala al valor del request.
+- **`ActiveProcessorCount=2`**: la JVM dimensiona los hilos del GC, el common pool y otros pools internos según la cantidad de CPU que detecta. Con un limit de CPU, lee ese limit. **Sin un limit de CPU puede ver todos los núcleos del nodo**, por ejemplo 16, y sobredimensionar todos los pools. Fíjala al valor del request.
 
 ### 5.3 ¿Son 2 CPU y 1.5 GiB el tamaño correcto?
 
