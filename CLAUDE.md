@@ -25,6 +25,7 @@ docker compose up -d                      # alternative: Azurite on :10001 with 
 mvn quarkus:dev -Dquarkus.profile=local   # Azurite + WireMock stub (src/test/resources/wiremock) on :8089
 mvn quarkus:dev -Plocal                   # same, via the Maven `local` profile (auto-active when env PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true)
 mvn test -P '!local'                      # the `local` profile sets skipTests=true: disable it to run tests
+mvn quarkus:dev -Dquarkus.profile=local,load   # load test: greeting stub answers in 200-800 ms (docs/load-testing.md)
 mvn clean package                     # build target/quarkus-app/quarkus-run.jar
 mvn clean package -DskipTests
 mvn test -Dtest=ClassName#method      # single test; do not call `mvn surefire:test` directly (skips dependency:properties, so the Mockito -javaagent path is unresolved and the fork crashes)
@@ -106,6 +107,7 @@ Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consum
 - The Azure CLI rejects `UseDevelopmentStorage=true`; use the explicit `devstoreaccount1` connection string, ideally via `AZURE_STORAGE_CONNECTION_STRING`. The Java SDK accepts the shortcut.
 - In Git Bash, `az ... -o tsv` ends lines with `\r\n`: strip with `tr -d '\r'` before reusing values such as `popReceipt`, or Azurite answers `Authentication failure`.
 - Maven `local` profile (pom.xml): sets `quarkus.profile=local`, skips tests and JaCoCo, and disables container-based Dev Services one by one. Never use the global `quarkus.devservices.enabled=false`: it also kills the WireMock Dev Service even when WireMock is explicitly enabled. The env var name must stay upper case (Maven on Windows upper-cases `env.*` keys). Verify test results with `-P '!local'` if the env var is set in your shell.
+- Load tests (`docs/load-testing.md`): start Azurite with `--inMemoryPersistence` (disk mode segfaulted under load) and keep the backlog at or below about 5,000 messages; Azurite slows down sharply as a queue grows and tops out near 40 msg/s for this flow. Never `az storage message clear` a large queue: it hangs Azurite. The WireMock Dev Service has 25 request threads and no setting to change them, so delayed responses cap it near 50 req/s; above `WORKER_CONCURRENCY=16` use WireMock standalone with `--async-response-enabled`.
 - On Windows, stopping `mvn quarkus:dev` from a background task can leave the Quarkus `java.exe` child running and holding port 8089. Check the port and stop that process before restarting.
 
 ## Documentation rules
