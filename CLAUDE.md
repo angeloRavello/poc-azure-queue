@@ -35,11 +35,12 @@ java -jar target/quarkus-app/quarkus-run.jar
 ## Stack and constraints
 
 - Java 21 (`maven.compiler.release=21`), Quarkus platform **3.33.2**.
+- **No virtual threads.** Production runs on Java 21, where a virtual thread blocking inside `synchronized` pins its carrier; with 2 CPUs that can stall the pod. Use platform threads (`Thread.ofPlatform()`, fixed pools). Revisit only if the runtime moves to Java 24+ (JEP 491).
 - Azure: use the official SDK `com.azure:azure-storage-queue` (`QueueClient`). **Do not use Camel** (`camel-quarkus-azure-*`).
 - Kafka (when added): `quarkus-messaging-kafka` or the plain Kafka client, behind the same ports as Azure.
 - REST client: `quarkus-rest-client` + `quarkus-rest-client-jackson`. `quarkus-wiremock` is in the pom to stub the external API in dev/test.
 - Config in YAML (`application.yml`, `application-local.yml`), bound with `@ConfigMapping` interfaces.
-- Unit tests: JUnit 5 + Mockito (`mockito-junit-jupiter`), plain unit tests without `@QuarkusTest`. Mockito runs as a `-javaagent` in surefire (no self-attach). Azure SDK classes built with `new` (e.g. `QueueClientBuilder`) are isolated with `Mockito.mockConstruction(..., withSettings().defaultAnswer(RETURNS_SELF), ...)`; see `AzureQueueClientTest`. `AzureQueueConsumerTest` drives the real poller and virtual threads by calling `onStart(null)`/`onStop(null)` and waits with Mockito `timeout(...)`/`after(...)` instead of sleeps.
+- Unit tests: JUnit 5 + Mockito (`mockito-junit-jupiter`), plain unit tests without `@QuarkusTest`. Mockito runs as a `-javaagent` in surefire (no self-attach). Azure SDK classes built with `new` (e.g. `QueueClientBuilder`) are isolated with `Mockito.mockConstruction(..., withSettings().defaultAnswer(RETURNS_SELF), ...)`; see `AzureQueueClientTest`. `AzureQueueConsumerTest` drives the real poller and worker threads by calling `onStart(null)`/`onStop(null)` and waits with Mockito `timeout(...)`/`after(...)` instead of sleeps.
 
 ## Architecture (clean / hexagonal)
 
@@ -75,7 +76,7 @@ Key rules:
   3. The `azure.storage.queues.queueNN` block in `application.yml`.
   Then inject `QueueNNClient` wherever needed. All clients share the single `HttpClient` from `AzureHttpClientProducer`.
 - Message context: the immutable `domain.model.MessageContext` record is passed explicitly through every port. Do not use `ThreadLocal`, `ScopedValue` (preview in Java 21) or request-scoped beans to carry it.
-- Log correlation: `AzureQueueConsumer` processes each message end to end on one virtual thread and binds `messageId`/`correlationId` to the MDC via `MessageLogContext` (try-with-resources). Keep the per-message flow synchronous on that thread; if work is ever handed to another thread or a reactive pipeline, the MDC must be copied explicitly.
+- Log correlation: `AzureQueueConsumer` processes each message end to end on one worker thread and binds `messageId`/`correlationId` to the MDC via `MessageLogContext` (try-with-resources). Keep the per-message flow synchronous on that thread; if work is ever handed to another thread or a reactive pipeline, the MDC must be copied explicitly.
 - Concurrency: a semaphore caps in-flight messages per pod, and the poller only receives as many messages as there are free permits (`worker.*` config).
 
 ## Coding conventions
@@ -93,7 +94,7 @@ Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consum
 - Competing consumers rely on Azure's visibility timeout. Delete a message only after `queue02` publish succeeds; otherwise it reappears. Size the visibility timeout above the worst-case processing time (REST call + publish).
 - Processing is at-least-once: duplicates are possible across pods, so downstream handling must be idempotent.
 - Poison messages: when `dequeueCount > worker.max-delivery-attempts` the consumer logs the payload at ERROR and deletes the message (it is lost). A `queue01-poison` queue with an error envelope is the proposed replacement, still pending a decision.
-- Keep concurrency bounded for 2 CPUs (batch size up to 32 per receive, fixed-size or virtual-thread executor with a semaphore). Back off when the queue is empty instead of busy-polling.
+- Keep concurrency bounded for 2 CPUs (batch size up to 32 per receive, fixed pool of `worker.concurrency` platform threads plus a semaphore). Back off when the queue is empty instead of busy-polling.
 - Health (`quarkus-smallrye-health`, management port 9000, main HTTP server disabled with `quarkus.http.host-enabled=false`): liveness fails only when the poller thread died or stalled beyond `worker.poller-stall-timeout`; readiness fails while receives fail. Never make liveness depend on Azure or the REST API: an outage would restart every replica without fixing anything.
 - Start the daemon on `StartupEvent` and stop it cleanly on `ShutdownEvent` so in-flight messages finish before the pod terminates.
 - Set REST client connect/read timeouts explicitly.
