@@ -1,5 +1,7 @@
 # How `AzureQueueConsumer` works and why it is built this way
 
+> Spanish version: [azure-queue-consumer.es.md](azure-queue-consumer.es.md)
+
 `AzureQueueConsumer` (`src/main/java/pe/aravello/infrastructure/messaging/azure/AzureQueueConsumer.java`) is the daemon that reads `queue01` and hands each message to the use case. This document explains its design, walks through the code, lists the cases it covers, and states its trade-offs honestly.
 
 No queue consumer is "the best" in the abstract. This one is the best fit for the constraints of this project:

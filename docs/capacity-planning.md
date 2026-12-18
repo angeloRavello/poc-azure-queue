@@ -1,5 +1,7 @@
 # Capacity planning and autoscaling
 
+> Spanish version: [capacity-planning.es.md](capacity-planning.es.md)
+
 How to estimate the resources and number of replicas this worker needs, and how to configure autoscaling on the queue backlog.
 
 The method in one sentence: **measure one pod, compute its throughput with Little's law, derive replicas from the arrival rate or the backlog you must drain, and let KEDA scale on queue length within limits set by Azure and the downstream API.**
