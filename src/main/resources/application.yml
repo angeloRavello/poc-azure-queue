@@ -1,0 +1,30 @@
+quarkus:
+  application:
+    name: poc-azure-queue
+  log:
+    console:
+      format: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5p [%c{2.}] (%t) [messageId=%X{messageId}] %s%e%n"
+  rest-client:
+    greeting-api:
+      url: ${GREETING_API_URL}
+      connect-timeout: 2000
+      read-timeout: 10000
+
+azure:
+  storage:
+    queues:
+      queue01:
+        name: ${QUEUE01_NAME}
+        connection-string: ${QUEUE01_CONNECTION_STRING}
+      queue02:
+        name: ${QUEUE02_NAME}
+        connection-string: ${QUEUE02_CONNECTION_STRING}
+
+worker:
+  concurrency: ${WORKER_CONCURRENCY:16}
+  batch-size: ${WORKER_BATCH_SIZE:16}
+  # Must exceed connect-timeout + read-timeout + publish time
+  visibility-timeout: ${WORKER_VISIBILITY_TIMEOUT:60s}
+  empty-queue-backoff: ${WORKER_EMPTY_QUEUE_BACKOFF:2s}
+  max-delivery-attempts: ${WORKER_MAX_DELIVERY_ATTEMPTS:5}
+  shutdown-grace-period: ${WORKER_SHUTDOWN_GRACE_PERIOD:20s}

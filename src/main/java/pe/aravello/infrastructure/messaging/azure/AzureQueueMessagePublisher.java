@@ -1,0 +1,27 @@
+package pe.aravello.infrastructure.messaging.azure;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.jbosslog.JBossLog;
+import pe.aravello.application.port.out.MessagePublisher;
+import pe.aravello.domain.exception.MessageProcessingException;
+import pe.aravello.domain.model.MessageContext;
+import pe.aravello.infrastructure.messaging.azure.queue02.Queue02Client;
+
+@JBossLog
+@ApplicationScoped
+@RequiredArgsConstructor
+public class AzureQueueMessagePublisher implements MessagePublisher {
+
+    private final Queue02Client queue02Client;
+
+    @Override
+    public void publish(MessageContext source, String payload) {
+        try {
+            String messageId = queue02Client.send(payload);
+            log.debugf("Published message %s to queue %s", messageId, queue02Client.name());
+        } catch (RuntimeException e) {
+            throw new MessageProcessingException("Failed to publish to queue " + queue02Client.name(), e);
+        }
+    }
+}

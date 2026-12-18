@@ -1,0 +1,23 @@
+# Local run against Azurite (https://github.com/Azure/Azurite) and the WireMock dev service.
+quarkus:
+  wiremock:
+    devservices:
+      port: 8089
+      files-mapping: src/test/resources/wiremock
+  rest-client:
+    greeting-api:
+      url: http://localhost:8089
+  log:
+    category:
+      "pe.aravello":
+        level: DEBUG
+
+azure:
+  storage:
+    queues:
+      queue01:
+        name: queue01
+        connection-string: UseDevelopmentStorage=true
+      queue02:
+        name: queue02
+        connection-string: UseDevelopmentStorage=true

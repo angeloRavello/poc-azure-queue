@@ -1,0 +1,38 @@
+package pe.aravello.infrastructure.config;
+
+import io.smallrye.config.ConfigMapping;
+import io.smallrye.config.WithDefault;
+
+import java.time.Duration;
+
+/**
+ * Consumer tuning. Defaults are sized for a pod with 2 CPUs and 1.5 GiB of RAM whose work is
+ * I/O bound (one REST call and one queue write per message).
+ */
+@ConfigMapping(prefix = "worker")
+public interface WorkerConfig {
+
+    /** Maximum messages processed in parallel by this instance. */
+    @WithDefault("16")
+    int concurrency();
+
+    /** Maximum messages fetched per receive call. Azure caps this at 32. */
+    @WithDefault("16")
+    int batchSize();
+
+    /** How long a received message stays hidden from other instances. Must exceed worst-case processing time. */
+    @WithDefault("60s")
+    Duration visibilityTimeout();
+
+    /** Pause between polls when the queue is empty or a receive fails. */
+    @WithDefault("2s")
+    Duration emptyQueueBackoff();
+
+    /** Deliveries after which a message is considered poison and discarded. */
+    @WithDefault("5")
+    int maxDeliveryAttempts();
+
+    /** Time given to in-flight messages to finish on shutdown. */
+    @WithDefault("20s")
+    Duration shutdownGracePeriod();
+}
