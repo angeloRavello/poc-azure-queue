@@ -19,7 +19,9 @@ Target flow:
 No Maven wrapper is committed; use the system `mvn`.
 
 ```shell
-docker compose up -d                      # Azurite on :10001 with queue01/queue02 created (or npm, see docs/local-azurite.md)
+npm install --prefix .azurite azurite@3.38.0                                                        # Azurite into the local, git-ignored .azurite folder
+.azurite\node_modules\.bin\azurite-queue --location .azurite\data --queuePort 10001 --skipApiVersionCheck   # start it (cmd); delete .azurite to reset
+docker compose up -d                      # alternative: Azurite on :10001 with queue01/queue02 created
 mvn quarkus:dev -Dquarkus.profile=local   # Azurite + WireMock stub (src/test/resources/wiremock) on :8089
 mvn quarkus:dev -Plocal                   # same, via the Maven `local` profile (auto-active when env PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true)
 mvn test -P '!local'                      # the `local` profile sets skipTests=true: disable it to run tests
@@ -96,12 +98,22 @@ Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consum
 
 ## Local environment
 
-`docs/local-azurite.md` is the source of truth for Azurite (npm or Docker Compose), configuration values and queue clients. Gotchas found while verifying it:
+`docs/local-azurite.md` is the source of truth for Azurite (Node.js in the local `.azurite` folder, or Docker Compose), configuration values and queue clients. Gotchas found while verifying it:
 
 - The Azure CLI rejects `UseDevelopmentStorage=true`; use the explicit `devstoreaccount1` connection string, ideally via `AZURE_STORAGE_CONNECTION_STRING`. The Java SDK accepts the shortcut.
 - In Git Bash, `az ... -o tsv` ends lines with `\r\n`: strip with `tr -d '\r'` before reusing values such as `popReceipt`, or Azurite answers `Authentication failure`.
 - Maven `local` profile (pom.xml): sets `quarkus.profile=local`, skips tests and JaCoCo, and disables container-based Dev Services one by one. Never use the global `quarkus.devservices.enabled=false`: it also kills the WireMock Dev Service even when WireMock is explicitly enabled. The env var name must stay upper case (Maven on Windows upper-cases `env.*` keys). Verify test results with `-P '!local'` if the env var is set in your shell.
 - On Windows, stopping `mvn quarkus:dev` from a background task can leave the Quarkus `java.exe` child running and holding port 8089. Check the port and stop that process before restarting.
+
+## Documentation rules
+
+- **Every document has a Spanish version.** Each English Markdown document (`README.md`, everything under `docs/`) has a Latin American Spanish twin next to it with the `.es.md` suffix: `README.es.md`, `docs/local-azurite.es.md`, and so on. Each version links to the other in its first lines.
+  - Spanish for Peru and Mexico: neutral Latin American, `tú` (no voseo, no `vosotros`), vocabulary such as `computadora`, `archivo`, `carpeta`, `celular`.
+  - Code blocks, commands, file names, identifiers, configuration keys and log lines stay exactly as in English. Translate only prose, headings, table text and comments that explain steps.
+  - Change both versions in the same commit; never leave them out of sync.
+  - `CLAUDE.md` is guidance for Claude, not user documentation, and stays in English only.
+- **Tools must not need admin rights.** Corporate machines often block admin access and package managers. Recommend portable ZIPs or per-user installers (Node.js ZIP, Azure CLI ZIP, Storage Explorer "Install for me only"). Never suggest `winget`, Chocolatey or other package managers, global installs (`npm install -g`) or MSI installers that need elevation. Install project tools in a local, git-ignored folder when possible, so deleting the folder resets them.
+- **Validate commands before documenting them**, at least in **cmd** and Git Bash on Windows. Show a cmd variant wherever the syntax differs: quoting (cmd has no single quotes), `set` vs `export`, `%VAR%`, `for /f` instead of `read`, backslashes in paths.
 
 ## Git workflow
 
