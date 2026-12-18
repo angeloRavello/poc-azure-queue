@@ -239,3 +239,4 @@ Usa `mvn test`, no `mvn surefire:test`. Mockito se ejecuta como Java agent cuya 
 - [docs/local-azurite.es.md](docs/local-azurite.es.md): configuración local de Azurite, valores de configuración y clientes de colas (Storage Explorer, Azure CLI, VS Code).
 - [docs/azure-queue-consumer.es.md](docs/azure-queue-consumer.es.md): cómo funciona el consumidor, los casos que cubre y sus compromisos (trade-offs).
 - [docs/capacity-planning.es.md](docs/capacity-planning.es.md): cómo dimensionar pods, ajustar la concurrencia, calcular réplicas y configurar el autoescalado con KEDA según el largo de la cola.
+- [docs/load-testing.es.md](docs/load-testing.es.md): prueba de carga local con miles de mensajes acumulados y un stub lento de la API de saludos, y qué puede y qué no puede medir.

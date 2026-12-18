@@ -92,7 +92,7 @@ Also watch the pod's CPU and memory usage (from Kubernetes metrics) and the queu
 Run it against a **real Azure Storage account**, not Azurite. Azurite is fine for functional tests, but its latency says nothing about production.
 
 1. Deploy **one** replica with production-like resources and the real downstream API, or a stub with realistic latency.
-2. Preload a backlog large enough to run for several minutes, for example 50,000 messages. Use a script based on the SDK; one `az` call per message is too slow for this.
+2. Preload a backlog large enough to run for several minutes, for example 50,000 messages. One `az` call per message is too slow for this; send them in parallel with `curl` and a SAS token, as [load-testing.md](load-testing.md#33-load-the-backlog) shows.
 3. Start with `worker.concurrency=16` and measure steady throughput (`C_pod`), `W` (p50, p99), CPU and memory.
 4. Repeat with 32, 48, 64... Stop when the first of these happens: CPU above 70%, `W` p99 growing by more than about 20%, or errors from the downstream API.
 5. Keep the last good value. That is your `concurrency` and your measured `C_pod`.

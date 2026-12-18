@@ -92,7 +92,7 @@ Observa también el uso de CPU y memoria del pod (desde las métricas de Kuberne
 Ejecútala contra una **cuenta de Azure Storage real**, no contra Azurite. Azurite sirve para pruebas funcionales, pero su latencia no dice nada sobre producción.
 
 1. Despliega **una** réplica con recursos similares a los de producción y la API downstream real, o un stub con latencia realista.
-2. Precarga un backlog lo bastante grande para correr varios minutos, por ejemplo 50,000 mensajes. Usa un script basado en el SDK; una llamada a `az` por mensaje es demasiado lenta para esto.
+2. Precarga un backlog lo bastante grande para correr varios minutos, por ejemplo 50,000 mensajes. Una llamada a `az` por mensaje es demasiado lenta para esto; envíalos en paralelo con `curl` y un token SAS, como muestra [load-testing.es.md](load-testing.es.md#33-carga-la-cola).
 3. Empieza con `worker.concurrency=16` y mide el throughput estable (`C_pod`), `W` (p50, p99), CPU y memoria.
 4. Repite con 32, 48, 64... Detente cuando ocurra lo primero de esto: CPU por encima de 70%, `W` p99 creciendo más de 20% aproximadamente, o errores de la API downstream.
 5. Conserva el último valor bueno. Esa es tu `concurrency` y tu `C_pod` medido.
