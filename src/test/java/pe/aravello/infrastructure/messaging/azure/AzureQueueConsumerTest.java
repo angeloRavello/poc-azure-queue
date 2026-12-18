@@ -98,6 +98,24 @@ class AzureQueueConsumerTest {
     }
 
     @Test
+    void processesMessagesOnPlatformThreads() {
+        QueueMessageItem message = message("id-1", 1, "payload");
+        stubReceive(List.of(message));
+        AtomicReference<Thread> worker = new AtomicReference<>();
+        doAnswer(invocation -> {
+            worker.set(Thread.currentThread());
+            return null;
+        }).when(useCase).process(any());
+
+        consumer.onStart(null);
+
+        verify(queueClient, timeout(WAIT_MS)).delete(message);
+        // Java 21 pins virtual threads inside synchronized blocks; the deployment runs on Java 21.
+        assertFalse(worker.get().isVirtual());
+        assertTrue(worker.get().getName().startsWith("queue01-worker-"));
+    }
+
+    @Test
     void keepsMessageWhenProcessingFailsAndReleasesItsSlot() {
         configure(1, 16, Duration.ofMillis(10), Duration.ofSeconds(5));
         QueueMessageItem failing = message("id-1", 1, "bad");
