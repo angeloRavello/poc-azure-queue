@@ -1,5 +1,7 @@
 # poc-azure-queue
 
+> Spanish version: [README.es.md](README.es.md)
+
 Proof of concept and reference structure for an asynchronous Quarkus worker that consumes and produces messages across queues.
 
 The worker is a daemon (it exposes no HTTP API). For every message in `queue01` it:
@@ -21,34 +23,31 @@ Delivery is at-least-once and the worker is designed to run as several replicas 
 ## Requirements
 
 - JDK 21 or later and Maven 3.9 or later. The project has no Maven wrapper.
-- Azurite, the Azure Storage emulator, through **one** of:
-  - Node.js 22 or later (no admin rights needed), or
-  - Docker Desktop with Compose.
-- Azure CLI, to create queues and send test messages. Alternatives are described in [docs/local-azurite.md](docs/local-azurite.md#clients).
+- Node.js 22 or later, to run Azurite, the Azure Storage emulator.
+- Azure CLI, to create queues and send test messages.
+
+None of them needs admin rights: Node.js and the Azure CLI have official portable ZIP packages. See [Tools without admin rights](docs/local-azurite.md#tools-without-admin-rights). Docker Compose is an alternative for Azurite only if Docker Desktop is already installed.
 
 ## Run locally
 
-Full guide, options and troubleshooting: [docs/local-azurite.md](docs/local-azurite.md).
+Full guide, options and troubleshooting: [docs/local-azurite.md](docs/local-azurite.md). The commands below are for cmd; the guide also shows the Git Bash and PowerShell versions.
 
-**1. Start Azurite with the queues created.** With Docker:
+**1. Install and start Azurite** in the project's `.azurite` folder (ignored by git; delete it to start from scratch):
 
-```shell
-docker compose up -d
+```bat
+npm install --prefix .azurite azurite@3.38.0
+.azurite\node_modules\.bin\azurite-queue --location .azurite\data --queuePort 10001 --skipApiVersionCheck
 ```
 
-Or with npm, then create the queues from a second terminal:
+**2. Create the queues** from a second terminal:
 
-```shell
-npx -y -p azurite@3.38.0 azurite-queue --location ./.azurite --queuePort 10001 --skipApiVersionCheck
-```
-
-```shell
-export AZURE_STORAGE_CONNECTION_STRING='DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;QueueEndpoint=http://127.0.0.1:10001/devstoreaccount1;'
+```bat
+set AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;QueueEndpoint=http://127.0.0.1:10001/devstoreaccount1;
 az storage queue create -n queue01 --only-show-errors
 az storage queue create -n queue02 --only-show-errors
 ```
 
-**2. Start the application** with the `local` profile. It points to Azurite and starts the WireMock stub on port 8089. With the [Maven local profile](#maven-local-profile) enabled (recommended):
+**3. Start the application** with the `local` profile. It points to Azurite and starts the WireMock stub on port 8089. With the [Maven local profile](#maven-local-profile) enabled (recommended):
 
 ```shell
 mvn quarkus:dev
@@ -60,11 +59,11 @@ Without it, select the Quarkus profile by hand:
 mvn quarkus:dev -Dquarkus.profile=local
 ```
 
-**3. Try the flow.** With `AZURE_STORAGE_CONNECTION_STRING` set as above:
+**4. Try the flow** in the terminal where `AZURE_STORAGE_CONNECTION_STRING` is set:
 
-```shell
-az storage message put -q queue01 --content '{"name":"world"}' --only-show-errors
-az storage message peek -q queue02 --only-show-errors --query '[].content' -o tsv
+```bat
+az storage message put -q queue01 --content "{\"name\":\"world\"}" --only-show-errors
+az storage message peek -q queue02 --only-show-errors --query "[].content" -o tsv
 ```
 
 The second command prints `{"message":"hello world"}`. The application log shows every step with the same `messageId`:
