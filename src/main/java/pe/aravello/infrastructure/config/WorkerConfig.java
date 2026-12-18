@@ -35,4 +35,11 @@ public interface WorkerConfig {
     /** Time given to in-flight messages to finish on shutdown. */
     @WithDefault("20s")
     Duration shutdownGracePeriod();
+
+    /**
+     * Liveness fails when the poller has not completed a poll for this long. Must exceed the longest
+     * legitimate wait: the slowest receive, or a full set of in-flight messages finishing.
+     */
+    @WithDefault("5m")
+    Duration pollerStallTimeout();
 }

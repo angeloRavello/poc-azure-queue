@@ -30,6 +30,7 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -313,6 +314,72 @@ class AzureQueueConsumerTest {
         consumer.onStop(null);
 
         verify(queueClient, never()).receive(anyInt(), any());
+    }
+
+    @Test
+    void statusBeforeStartIsNotRunning() {
+        PollerStatus status = consumer.status();
+
+        assertFalse(status.running());
+        assertFalse(status.pollerAlive());
+        assertFalse(status.lastReceiveSucceeded());
+    }
+
+    @Test
+    void statusReportsSuccessfulPoll() {
+        stubReceive();
+
+        consumer.onStart(null);
+        verify(queueClient, timeout(WAIT_MS).atLeastOnce()).receive(anyInt(), eq(VISIBILITY_TIMEOUT));
+
+        awaitStatus(status -> status.lastReceiveSucceeded());
+        PollerStatus status = consumer.status();
+        assertTrue(status.running());
+        assertTrue(status.pollerAlive());
+        assertTrue(status.sinceLastPoll().compareTo(Duration.ofSeconds(1)) < 0);
+    }
+
+    @Test
+    void statusReportsFailedReceiveAsAPollThatDidNotReachTheQueue() {
+        configure(4, 16, Duration.ofSeconds(30), Duration.ofSeconds(5));
+        when(queueClient.receive(anyInt(), eq(VISIBILITY_TIMEOUT))).thenThrow(new IllegalStateException("network down"));
+
+        consumer.onStart(null);
+        verify(queueClient, timeout(WAIT_MS)).receive(anyInt(), eq(VISIBILITY_TIMEOUT));
+
+        PollerStatus status = consumer.status();
+        assertTrue(status.pollerAlive());
+        assertFalse(status.lastReceiveSucceeded());
+    }
+
+    @Test
+    void statusReportsDeadPoller() {
+        when(queueClient.receive(anyInt(), eq(VISIBILITY_TIMEOUT))).thenThrow(new StackOverflowError("simulated"));
+
+        consumer.onStart(null);
+
+        awaitStatus(status -> !status.pollerAlive());
+        assertTrue(consumer.status().running());
+    }
+
+    @Test
+    void statusAfterStopIsNotRunning() {
+        stubReceive();
+        consumer.onStart(null);
+        verify(queueClient, timeout(WAIT_MS).atLeastOnce()).receive(anyInt(), eq(VISIBILITY_TIMEOUT));
+
+        consumer.onStop(null);
+
+        assertFalse(consumer.status().running());
+        assertFalse(consumer.status().pollerAlive());
+    }
+
+    private void awaitStatus(java.util.function.Predicate<PollerStatus> condition) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(WAIT_MS);
+        while (!condition.test(consumer.status())) {
+            assertTrue(System.nanoTime() < deadline, "timed out waiting for poller status");
+            Thread.onSpinWait();
+        }
     }
 
     private void configure(int concurrency, int batchSize, Duration backoff, Duration gracePeriod) {

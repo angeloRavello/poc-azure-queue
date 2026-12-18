@@ -13,6 +13,7 @@ import pe.aravello.infrastructure.config.WorkerConfig;
 import pe.aravello.infrastructure.logging.MessageLogContext;
 import pe.aravello.infrastructure.messaging.azure.queue01.Queue01Client;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -45,10 +46,14 @@ public class AzureQueueConsumer {
     private Semaphore permits;
     private ExecutorService workers;
     private Thread poller;
+    // Written only by the poller, read by health checks.
+    private volatile long lastPollNanos;
+    private volatile boolean lastReceiveSucceeded;
 
     void onStart(@Observes StartupEvent event) {
         permits = new Semaphore(config.concurrency());
         workers = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("queue01-worker-", 0).factory());
+        lastPollNanos = System.nanoTime();
         running.set(true);
         poller = Thread.ofVirtual().name("queue01-poller").start(this::pollLoop);
         log.infof("Consuming queue %s (concurrency=%d, batchSize=%d, visibilityTimeout=%s)",
@@ -84,6 +89,7 @@ public class AzureQueueConsumer {
                 List<QueueMessageItem> messages = receive(reserved);
                 permits.release(reserved - messages.size());
                 reserved = 0;
+                recordPoll(true);
 
                 if (messages.isEmpty()) {
                     Thread.sleep(config.emptyQueueBackoff());
@@ -95,6 +101,7 @@ public class AzureQueueConsumer {
                 break;
             } catch (RuntimeException e) {
                 permits.release(reserved);
+                recordPoll(false);
                 log.error("Failed to receive messages; backing off", e);
                 if (!sleepQuietly()) {
                     break;
@@ -102,6 +109,23 @@ public class AzureQueueConsumer {
             }
         }
         log.info("Poller stopped");
+    }
+
+    /**
+     * Snapshot for health checks. A poll counts whether the receive succeeded or failed, so an Azure
+     * outage shows up as {@code lastReceiveSucceeded=false}, not as a stalled poller.
+     */
+    public PollerStatus status() {
+        return new PollerStatus(
+                running.get(),
+                poller != null && poller.isAlive(),
+                Duration.ofNanos(System.nanoTime() - lastPollNanos),
+                lastReceiveSucceeded);
+    }
+
+    private void recordPoll(boolean receiveSucceeded) {
+        lastReceiveSucceeded = receiveSucceeded;
+        lastPollNanos = System.nanoTime();
     }
 
     /** Blocks until at least one permit is free, then takes as many as one batch can use. */

@@ -4,6 +4,13 @@ quarkus:
   log:
     console:
       format: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5p [%c{2.}] (%t) [messageId=%X{messageId}] %s%e%n"
+  # The worker serves no HTTP API: keep the main HTTP server closed and expose only the
+  # management interface for health probes (/q/health/live and /q/health/ready).
+  http:
+    host-enabled: false
+  management:
+    enabled: true
+    port: ${MANAGEMENT_PORT:9000}
   rest-client:
     greeting-api:
       url: ${GREETING_API_URL}
@@ -28,3 +35,5 @@ worker:
   empty-queue-backoff: ${WORKER_EMPTY_QUEUE_BACKOFF:2s}
   max-delivery-attempts: ${WORKER_MAX_DELIVERY_ATTEMPTS:5}
   shutdown-grace-period: ${WORKER_SHUTDOWN_GRACE_PERIOD:20s}
+  # Liveness fails after this long without a completed poll; keep it above the worst-case processing time
+  poller-stall-timeout: ${WORKER_POLLER_STALL_TIMEOUT:5m}
