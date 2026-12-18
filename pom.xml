@@ -201,5 +201,65 @@
                 <quarkus.native.enabled>true</quarkus.native.enabled>
             </properties>
         </profile>
+        <profile>
+            <!--
+                Local development. Activated automatically when the environment variable
+                PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true, or explicitly with -Plocal.
+                Maven on Windows upper-cases environment variable names, so keep it upper case.
+                See README "Maven local profile".
+            -->
+            <id>local</id>
+            <activation>
+                <property>
+                    <name>env.PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV</name>
+                    <value>true</value>
+                </property>
+            </activation>
+            <properties>
+                <!-- Start Quarkus with application-local.yml (Azurite + WireMock) -->
+                <quarkus.profile>local</quarkus.profile>
+
+                <!-- Skip unit tests and coverage -->
+                <skipTests>true</skipTests>
+                <jacoco.skip>true</jacoco.skip>
+
+                <!-- Faster dev mode startup -->
+                <quarkus.test.continuous-testing>disabled</quarkus.test.continuous-testing>
+                <quarkus.analytics.disabled>true</quarkus.analytics.disabled>
+
+                <!--
+                    Dev Services are disabled one by one. The global switch quarkus.devservices.enabled=false
+                    is NOT used because it also disables the WireMock Dev Service, even when that one is set to true.
+                    Keys for extensions that are not on the classpath are harmless; they are listed so the profile
+                    keeps working when such an extension is added later.
+                -->
+                <!-- In-process WireMock stub of the greeting API (no Docker): keep it on -->
+                <quarkus.wiremock.devservices.enabled>true</quarkus.wiremock.devservices.enabled>
+                <!-- Docker / Compose: Compose Dev Services and Testcontainers' Ryuk -->
+                <quarkus.compose.devservices.enabled>false</quarkus.compose.devservices.enabled>
+                <quarkus.compose.devservices.ryuk-enabled>false</quarkus.compose.devservices.ryuk-enabled>
+                <!-- Kubernetes -->
+                <quarkus.kubernetes-client.devservices.enabled>false</quarkus.kubernetes-client.devservices.enabled>
+                <!-- HashiCorp Vault -->
+                <quarkus.vault.devservices.enabled>false</quarkus.vault.devservices.enabled>
+                <!-- Messaging -->
+                <quarkus.kafka.devservices.enabled>false</quarkus.kafka.devservices.enabled>
+                <quarkus.amqp.devservices.enabled>false</quarkus.amqp.devservices.enabled>
+                <quarkus.rabbitmq.devservices.enabled>false</quarkus.rabbitmq.devservices.enabled>
+                <quarkus.pulsar.devservices.enabled>false</quarkus.pulsar.devservices.enabled>
+                <quarkus.apicurio-registry.devservices.enabled>false</quarkus.apicurio-registry.devservices.enabled>
+                <!-- Azure (Quarkiverse Azure Services) -->
+                <quarkus.azure.storage.blob.devservices.enabled>false</quarkus.azure.storage.blob.devservices.enabled>
+                <!-- Databases and caches -->
+                <quarkus.datasource.devservices.enabled>false</quarkus.datasource.devservices.enabled>
+                <quarkus.mongodb.devservices.enabled>false</quarkus.mongodb.devservices.enabled>
+                <quarkus.redis.devservices.enabled>false</quarkus.redis.devservices.enabled>
+                <quarkus.infinispan-client.devservices.enabled>false</quarkus.infinispan-client.devservices.enabled>
+                <quarkus.elasticsearch.devservices.enabled>false</quarkus.elasticsearch.devservices.enabled>
+                <!-- Security and observability -->
+                <quarkus.keycloak.devservices.enabled>false</quarkus.keycloak.devservices.enabled>
+                <quarkus.observability.devservices.enabled>false</quarkus.observability.devservices.enabled>
+            </properties>
+        </profile>
     </profiles>
 </project>
