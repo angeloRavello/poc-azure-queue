@@ -137,7 +137,8 @@ Beyond a point, more replicas only add cost and pressure on shared limits:
 max_replicas = floor( min(queue_limit, api_limit) / C_pod )
 ```
 
-- `queue_limit`: 2,000 msg/s for one queue. Every message also costs a delete on `queue01` and a put on `queue02`; both queues share the storage account limit of 20,000 msg/s.
+- `queue_limit`: the messages per second one queue can move. Azure's target is 2,000 per second per queue, but count it in **operations**: every put, receive and delete is a request to the same queue. On `queue01` each message costs about 2 operations (put + delete + 1/32 of a receive) when it is loaded and consumed at the same time, so the usable rate is about **1,000 msg/s**; if the queue is loaded first, about 1,000 to 1,900 msg/s while draining. Section 7 works through it.
+- The storage account accepts about 20,000 requests per second across all its queues, including the puts on `queue02`.
 - `api_limit`: how many requests per second the greeting API accepts.
 
 Example: with `C_pod = 213` and an API that accepts 1,000 req/s, `floor(1000 / 213) = 4`. A fifth replica would only produce errors and retries.
@@ -305,7 +306,119 @@ When KEDA scales down, Kubernetes sends `SIGTERM`. The consumer stops polling, f
 
 `minReplicaCount: 0` removes all pods when the queue is empty. It saves the idle polling cost (about 43,200 receive calls per pod per day with the default 2 s backoff) and the reserved resources. The trade-off is latency: the first message waits for KEDA's next check plus a pod start, typically 30 to 90 seconds. Use it only if that delay is acceptable.
 
-## 7. Checklist
+## 7. Worked case: one million records, API limited to 1,000 req/s
+
+The scenario: a job produces **1,000,000 records** and puts each one in `queue01`. The worker listens from the start, so it begins processing while the queue is still being filled. The greeting API accepts **1,000 requests per second**.
+
+The goal is the shortest total time **without hitting any limit**. A hit limit does not just slow things down: it adds retries, waiting time and extra operations, so the total time becomes unpredictable and the job costs more processing than it needs.
+
+### 7.1 The limits
+
+| Limit | Value | Source |
+|---|---|---|
+| Greeting API | 1,000 req/s | Scenario |
+| One queue | 2,000 messages/s (1 KiB) | Azure scalability targets |
+| Storage account | 20,000 requests/s | Azure scalability targets |
+| Message size | 64 KiB | Azure scalability targets |
+| Batch send | Not available: one message, one request | Azure Queue REST API |
+| Receive | Up to 32 messages per call | Azure Queue REST API |
+
+Azure answers with `503 Server Busy` or `500 Operation Timeout` when a queue goes over its target, and recommends avoiding sudden spikes. The greeting API presumably answers with `429 Too Many Requests` above its limit.
+
+### 7.2 The operation budget of `queue01`
+
+Every message costs operations on `queue01`:
+
+| Operation | Per message | Who |
+|---|---|---|
+| Put | 1 | Producer |
+| Receive | 1/32 with a full queue, up to 1 when the queue is nearly empty | Worker |
+| Delete | 1 | Worker |
+
+With producer rate `P` and worker rate `C`, both in messages per second, and a target of **80% of 2,000** to stay clear of throttling:
+
+```
+P + C × (1 + 1/32) ≤ 1,600 operations/s
+C ≤ 750 msg/s          (75% of the API limit, room for retries and other clients)
+```
+
+The queue, not the API, is the tighter limit when both sides run at the same time. Two more rules follow:
+
+- **Keep `P` slightly above `C`.** Then the backlog grows slowly and every receive returns a full batch of 32. If the worker is faster than the producer, the queue stays almost empty: each receive returns one or two messages, the operations per message approach 3, and the budget above no longer holds.
+- **Throttle the producer.** Without a cap, a loader with dozens of parallel senders easily goes past 2,000 puts per second on its own.
+
+### 7.3 Three strategies
+
+| Strategy | Producer | Worker | Total time | Risk |
+|---|---|---|---|---|
+| **Load first, then process** | 1,600 msg/s, workers at zero | 750 msg/s afterwards | about 10 min + 22 min = **32 min** | None, but the slowest |
+| **Concurrent and balanced (recommended)** | 800 msg/s, capped | 750 msg/s, capped | about **22 min** | None while both caps hold |
+| **Concurrent without caps** | As fast as possible | As fast as possible | Unpredictable | 503 from Azure, 429 from the API, retries, lost time |
+
+The balanced numbers: the producer finishes after `1,000,000 / 800 = 1,250 s` (about 21 min). By then the worker has processed `750 × 1,250 = 937,500` messages, and the remaining 62,500 take another 83 s. `queue01` peaks at `800 + 750 × 1.03 ≈ 1,573` operations per second, below the 1,600 budget. The storage account adds the 750 puts per second on `queue02`, about 2,300 requests per second in total, far below 20,000.
+
+The balanced strategy already runs the worker at its API cap of 750 msg/s for the whole job, so its 22 minutes are the best possible at that margin. The theoretical floor is `1,000,000 / 1,000 = 16.7 min`, set by the API itself; section 7.7 covers how to get closer.
+
+### 7.4 Concurrency is not a rate limit
+
+Little's law gives the worker's rate as `C = concurrency / W`, and `W` depends on the API. With the stub's 200 to 800 ms:
+
+| Total concurrency | `W` | Worker rate | API limit |
+|---|---|---|---|
+| 390 | 0.52 s (average) | 750 msg/s | Within |
+| 390 | 0.30 s (API faster) | 1,300 msg/s | **Exceeded: 429** |
+| 390 | 0.85 s (API slower) | 459 msg/s | Within, but slower than planned |
+
+Sizing concurrency for the average `W` exceeds the limit as soon as the API speeds up, and misses the target when it slows down. The robust setup is:
+
+- **Concurrency sized for the slow case:** `C × W_p99 ≈ 750 × 0.85 ≈ 640` messages in flight across all pods, so the target rate holds when the API slows down.
+- **An explicit rate limiter in each pod** that caps the real rate, so a fast API cannot push it over: `rate_per_pod = target_rate / maxReplicaCount`.
+
+**The worker has no rate limiter yet.** It is a required code change for this scenario: a token bucket in front of the use case, configured with something like `worker.max-messages-per-second`. Dividing by `maxReplicaCount` makes it safe by construction: if a pod dies, the others do not speed up, so the total can only drop below the limit, never exceed it.
+
+### 7.5 Recommended configuration
+
+| Setting | Value | Why |
+|---|---|---|
+| Producer rate | **800 msg/s**, with a rate limiter | Slightly above the worker so receives stay full (7.2). With puts of about 20 ms, 16 to 32 parallel senders are enough |
+| Replicas | **5**, fixed for the job (`minReplicaCount` = `maxReplicaCount` = 5) | The per-pod rate is computed from this number |
+| `WORKER_CONCURRENCY` | **128** | `5 × 128 = 640` in flight, enough for `W_p99 ≈ 0.85 s` (7.4) |
+| Rate limit per pod (new) | **150 msg/s** | `750 / 5` |
+| `WORKER_BATCH_SIZE` | **32** | One receive per 32 messages with a full queue |
+| `WORKER_VISIBILITY_TIMEOUT` | **60s** | Well above `W_p99` plus the REST timeouts (2 s + 10 s) |
+| `quarkus.rest-client.greeting-api.connection-pool-size` | **128** or more | Set it explicitly to at least the concurrency, so no in-flight message waits for a free connection. The default is not sized for 128 parallel calls |
+| Pod resources | **1 CPU, 1 GiB** to start | 150 msg/s × about 1 ms of CPU ≈ 0.15 cores ([load-testing.md](load-testing.md#6-results-measured-on-this-proof-of-concept)). Confirm in a pod |
+
+Resulting totals: about 750 req/s to the API, about 1,573 operations/s on `queue01`, about 2,300 requests/s on the storage account. Every limit keeps a margin of 20% or more.
+
+### 7.6 If a limit is hit anyway
+
+Even with caps, a limit can be hit, for example if another client shares the API. What happens today:
+
+| Event | Current behavior | Cost | Improvement |
+|---|---|---|---|
+| `503` from Azure | The SDK retries with exponential backoff | Seconds of delay per affected call | Caps from 7.5; spread queues over storage accounts if other workloads share one |
+| `429` from the API | Counted as a failure. The message waits the full visibility timeout (60 s) and comes back with a higher `dequeueCount` | One more receive and delete, 60 s of delay. **After 5 attempts the message is discarded as poison** | Handle `429` apart: make it visible again after the `Retry-After` delay with `updateMessage`, and raise `max-delivery-attempts` for this job |
+| Nearly empty queue | Small receives | More operations per message | Keep the producer slightly ahead (7.2) |
+
+The poison rule is the dangerous one: with sustained `429` responses, valid records reach 5 attempts and are lost. That is one more reason the rate limiter is required before running this job.
+
+### 7.7 Getting closer to the 16.7-minute floor
+
+Going faster means using more of the API: for example 90%, 900 msg/s, which finishes in about 18.5 minutes. Then the queue becomes the limit: `P + 900 × 1.03 ≤ 1,600` leaves only 673 puts per second for the producer, below the worker's rate, so the queue runs nearly empty and the receives stop being efficient (7.2). Two ways around it:
+
+- **Group records in one message.** With 20 records per message (if they fit in 64 KiB), the job puts 50,000 messages instead of 1,000,000, and the queue stops being a limit. The trade-off: if one record fails, the whole group is retried, so processing must be idempotent, and the use case changes. **If the API accepts batches too**, its 1,000 req/s carries many more records per second, and this option becomes the big win.
+- **Split into several queues** (`queue01-0` to `queue01-N`), each with its own 2,000 per second. It needs one consumer per queue and routing in the producer: more moving parts.
+
+Either way the gain is about 3.5 minutes, paid with a smaller margin against `429`. For a job of this size, the balanced setup from 7.5 is the best trade-off. Grouping pays off when the API takes batches or the volume grows by an order of magnitude.
+
+### 7.8 Validate before the real run
+
+1. Run the job with **100,000 records** against the real storage account and API, with the configuration from 7.5.
+2. Watch: messages per second on both sides, `W` p50 and p99, `503` and `429` counts (both should be zero), the length of `queue01` (it should grow slowly, not drop to zero), CPU and memory of the pods.
+3. Adjust the producer rate and the per-pod rate if any count is not zero, then run the full million.
+
+## 8. Checklist
 
 1. Add processing-time, counter and in-flight metrics.
 2. Load test one pod against real Azure: find the best `worker.concurrency`, then record `W`, `t_cpu` and `C_pod`.
@@ -316,7 +429,8 @@ When KEDA scales down, Kubernetes sends `SIGTERM`. The consumer stops polling, f
 7. KEDA `queueLength` = `C_pod × T_target`, not the default 5.
 8. `terminationGracePeriodSeconds` above `worker.shutdown-grace-period`.
 9. Liveness and readiness probes on the management port (9000).
-10. Re-measure whenever the downstream latency, the message size or the pod size changes.
+10. For a bulk job loaded while it is processed: cap the producer and add a per-pod rate limiter (section 7).
+11. Re-measure whenever the downstream latency, the message size or the pod size changes.
 
 ## References
 

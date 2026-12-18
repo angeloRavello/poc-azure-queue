@@ -137,7 +137,8 @@ Pasado cierto punto, más réplicas solo agregan costo y presión sobre límites
 max_replicas = floor( min(queue_limit, api_limit) / C_pod )
 ```
 
-- `queue_limit`: 2,000 msg/s para una cola. Cada mensaje también cuesta un delete en `queue01` y un put en `queue02`; ambas colas comparten el límite de 20,000 msg/s de la cuenta de almacenamiento.
+- `queue_limit`: los mensajes por segundo que puede mover una cola. El objetivo de Azure es 2,000 por segundo por cola, pero cuéntalo en **operaciones**: cada put, recepción y delete es una solicitud a la misma cola. En `queue01` cada mensaje cuesta unas 2 operaciones (put + delete + 1/32 de una recepción) cuando se carga y se consume al mismo tiempo, así que la tasa utilizable es de unos **1,000 msg/s**; si la cola se carga primero, entre 1,000 y 1,900 msg/s mientras se vacía. La sección 7 lo desarrolla.
+- La cuenta de almacenamiento acepta unas 20,000 solicitudes por segundo entre todas sus colas, incluidos los puts en `queue02`.
 - `api_limit`: cuántas solicitudes por segundo acepta la API de saludos.
 
 Ejemplo: con `C_pod = 213` y una API que acepta 1,000 req/s, `floor(1000 / 213) = 4`. Una quinta réplica solo produciría errores y reintentos.
@@ -305,7 +306,119 @@ Cuando KEDA reduce réplicas, Kubernetes envía `SIGTERM`. El consumidor deja de
 
 `minReplicaCount: 0` elimina todos los pods cuando la cola está vacía. Ahorra el costo del polling en reposo (unas 43,200 llamadas de recepción por pod por día con el backoff por defecto de 2 s) y los recursos reservados. El compromiso es la latencia: el primer mensaje espera la siguiente verificación de KEDA más el arranque de un pod, normalmente de 30 a 90 segundos. Úsalo solo si esa demora es aceptable.
 
-## 7. Lista de verificación
+## 7. Caso práctico: un millón de registros, API limitada a 1,000 req/s
+
+El escenario: un job produce **1,000,000 de registros** y pone cada uno en `queue01`. El worker escucha desde el inicio, así que empieza a procesar mientras la cola todavía se está llenando. La API de saludos acepta **1,000 solicitudes por segundo**.
+
+El objetivo es el menor tiempo total **sin alcanzar ningún límite**. Alcanzar un límite no solo hace más lento el proceso: agrega reintentos, tiempos de espera y operaciones extra, así que el tiempo total se vuelve impredecible y el job consume más procesamiento del necesario.
+
+### 7.1 Los límites
+
+| Límite | Valor | Fuente |
+|---|---|---|
+| API de saludos | 1,000 req/s | Escenario |
+| Una cola | 2,000 mensajes/s (1 KiB) | Objetivos de escalabilidad de Azure |
+| Cuenta de almacenamiento | 20,000 solicitudes/s | Objetivos de escalabilidad de Azure |
+| Tamaño de mensaje | 64 KiB | Objetivos de escalabilidad de Azure |
+| Envío en lote | No existe: un mensaje, una solicitud | API REST de Azure Queue |
+| Recepción | Hasta 32 mensajes por llamada | API REST de Azure Queue |
+
+Azure responde con `503 Server Busy` o `500 Operation Timeout` cuando una cola supera su objetivo, y recomienda evitar picos repentinos. Es de suponer que la API de saludos responde con `429 Too Many Requests` por encima de su límite.
+
+### 7.2 El presupuesto de operaciones de `queue01`
+
+Cada mensaje cuesta operaciones en `queue01`:
+
+| Operación | Por mensaje | Quién |
+|---|---|---|
+| Put | 1 | Productor |
+| Recepción | 1/32 con la cola llena, hasta 1 cuando la cola está casi vacía | Worker |
+| Delete | 1 | Worker |
+
+Con una tasa de productor `P` y una tasa del worker `C`, ambas en mensajes por segundo, y un objetivo del **80% de 2,000** para mantenerse lejos del throttling:
+
+```
+P + C × (1 + 1/32) ≤ 1,600 operations/s
+C ≤ 750 msg/s          (75% of the API limit, room for retries and other clients)
+```
+
+Cuando ambos lados corren al mismo tiempo, el límite más estrecho es la cola, no la API. De ahí salen dos reglas más:
+
+- **Mantén `P` un poco por encima de `C`.** Así la cola acumulada crece despacio y cada recepción devuelve un lote completo de 32. Si el worker es más rápido que el productor, la cola queda casi vacía: cada recepción devuelve uno o dos mensajes, las operaciones por mensaje se acercan a 3 y el presupuesto de arriba deja de cumplirse.
+- **Limita al productor.** Sin un tope, un cargador con decenas de envíos en paralelo supera fácilmente por sí solo los 2,000 puts por segundo.
+
+### 7.3 Tres estrategias
+
+| Estrategia | Productor | Worker | Tiempo total | Riesgo |
+|---|---|---|---|---|
+| **Cargar primero y procesar después** | 1,600 msg/s, workers en cero | 750 msg/s después | unos 10 min + 22 min = **32 min** | Ninguno, pero es la más lenta |
+| **Concurrente y balanceada (recomendada)** | 800 msg/s, con tope | 750 msg/s, con tope | unos **22 min** | Ninguno mientras se respeten ambos topes |
+| **Concurrente sin topes** | Lo más rápido posible | Lo más rápido posible | Impredecible | 503 de Azure, 429 de la API, reintentos, tiempo perdido |
+
+Los números de la balanceada: el productor termina después de `1,000,000 / 800 = 1,250 s` (unos 21 min). Para entonces el worker procesó `750 × 1,250 = 937,500` mensajes, y los 62,500 restantes toman otros 83 s. `queue01` llega como máximo a `800 + 750 × 1.03 ≈ 1,573` operaciones por segundo, por debajo del presupuesto de 1,600. La cuenta de almacenamiento suma los 750 puts por segundo en `queue02`, unas 2,300 solicitudes por segundo en total, muy por debajo de 20,000.
+
+La estrategia balanceada ya hace trabajar al worker en su tope de API de 750 msg/s durante todo el job, así que sus 22 minutos son lo mejor posible con ese margen. El piso teórico es `1,000,000 / 1,000 = 16.7 min`, fijado por la propia API; la sección 7.7 explica cómo acercarse.
+
+### 7.4 La concurrencia no es un límite de tasa
+
+La ley de Little da la tasa del worker como `C = concurrency / W`, y `W` depende de la API. Con los 200 a 800 ms del stub:
+
+| Concurrencia total | `W` | Tasa del worker | Límite de la API |
+|---|---|---|---|
+| 390 | 0.52 s (promedio) | 750 msg/s | Dentro |
+| 390 | 0.30 s (API más rápida) | 1,300 msg/s | **Superado: 429** |
+| 390 | 0.85 s (API más lenta) | 459 msg/s | Dentro, pero más lento de lo planeado |
+
+Dimensionar la concurrencia para el `W` promedio supera el límite apenas la API se acelera, y no llega a la meta cuando se vuelve más lenta. La configuración robusta es:
+
+- **Concurrencia dimensionada para el caso lento:** `C × W_p99 ≈ 750 × 0.85 ≈ 640` mensajes en curso entre todos los pods, para que la tasa objetivo se sostenga cuando la API se vuelve más lenta.
+- **Un limitador de tasa explícito en cada pod** que ponga tope a la tasa real, para que una API rápida no la empuje por encima del límite: `rate_per_pod = target_rate / maxReplicaCount`.
+
+**El worker todavía no tiene limitador de tasa.** Es un cambio de código necesario para este escenario: un token bucket delante del caso de uso, configurado con algo como `worker.max-messages-per-second`. Dividir entre `maxReplicaCount` lo hace seguro por construcción: si un pod muere, los demás no se aceleran, así que el total solo puede quedar por debajo del límite, nunca superarlo.
+
+### 7.5 Configuración recomendada
+
+| Configuración | Valor | Por qué |
+|---|---|---|
+| Tasa del productor | **800 msg/s**, con limitador de tasa | Un poco por encima del worker para que las recepciones vengan llenas (7.2). Con puts de unos 20 ms, alcanzan de 16 a 32 envíos en paralelo |
+| Réplicas | **5**, fijas durante el job (`minReplicaCount` = `maxReplicaCount` = 5) | La tasa por pod se calcula con este número |
+| `WORKER_CONCURRENCY` | **128** | `5 × 128 = 640` en curso, suficiente para `W_p99 ≈ 0.85 s` (7.4) |
+| Límite de tasa por pod (nuevo) | **150 msg/s** | `750 / 5` |
+| `WORKER_BATCH_SIZE` | **32** | Una recepción cada 32 mensajes con la cola llena |
+| `WORKER_VISIBILITY_TIMEOUT` | **60s** | Muy por encima de `W_p99` más los timeouts de REST (2 s + 10 s) |
+| `quarkus.rest-client.greeting-api.connection-pool-size` | **128** o más | Defínelo explícitamente en al menos la concurrencia, para que ningún mensaje en curso espere una conexión libre. El valor por defecto no está pensado para 128 llamadas en paralelo |
+| Recursos del pod | **1 CPU, 1 GiB** para empezar | 150 msg/s × cerca de 1 ms de CPU ≈ 0.15 cores ([load-testing.es.md](load-testing.es.md#6-resultados-medidos-en-esta-prueba-de-concepto)). Confírmalo en un pod |
+
+Totales resultantes: unas 750 req/s a la API, unas 1,573 operaciones/s en `queue01`, unas 2,300 solicitudes/s en la cuenta de almacenamiento. Cada límite conserva un margen del 20% o más.
+
+### 7.6 Si igual se alcanza un límite
+
+Aun con topes se puede alcanzar un límite, por ejemplo si otro cliente comparte la API. Lo que pasa hoy:
+
+| Evento | Comportamiento actual | Costo | Mejora |
+|---|---|---|---|
+| `503` de Azure | El SDK reintenta con backoff exponencial | Segundos de demora por llamada afectada | Los topes de 7.5; repartir las colas en varias cuentas de almacenamiento si otras cargas comparten una |
+| `429` de la API | Se cuenta como falla. El mensaje espera todo el visibility timeout (60 s) y vuelve con un `dequeueCount` mayor | Una recepción y un delete más, 60 s de demora. **Después de 5 intentos el mensaje se descarta como poison** | Tratar el `429` aparte: hacerlo visible de nuevo tras la demora de `Retry-After` con `updateMessage`, y subir `max-delivery-attempts` para este job |
+| Cola casi vacía | Recepciones pequeñas | Más operaciones por mensaje | Mantener al productor un poco adelante (7.2) |
+
+La regla de poison es la peligrosa: con respuestas `429` sostenidas, registros válidos llegan a 5 intentos y se pierden. Es una razón más por la que el limitador de tasa es obligatorio antes de ejecutar este job.
+
+### 7.7 Acercarse al piso de 16.7 minutos
+
+Ir más rápido significa usar más de la API: por ejemplo el 90%, 900 msg/s, que termina en unos 18.5 minutos. Entonces la cola pasa a ser el límite: `P + 900 × 1.03 ≤ 1,600` deja solo 673 puts por segundo para el productor, por debajo de la tasa del worker, así que la cola queda casi vacía y las recepciones dejan de ser eficientes (7.2). Dos formas de evitarlo:
+
+- **Agrupar registros en un mensaje.** Con 20 registros por mensaje (si caben en 64 KiB), el job pone 50,000 mensajes en lugar de 1,000,000, y la cola deja de ser un límite. La contra: si un registro falla, se reintenta el grupo completo, así que el procesamiento debe ser idempotente, y el caso de uso cambia. **Si la API también acepta lotes**, sus 1,000 req/s llevan muchos más registros por segundo, y esta opción pasa a ser la gran ganancia.
+- **Dividir en varias colas** (`queue01-0` a `queue01-N`), cada una con sus propios 2,000 por segundo. Requiere un consumidor por cola y enrutamiento en el productor: más piezas móviles.
+
+En cualquier caso la ganancia es de unos 3.5 minutos, a cambio de un margen menor frente al `429`. Para un job de este tamaño, la configuración balanceada de 7.5 es el mejor equilibrio. Agrupar conviene cuando la API acepta lotes o el volumen crece un orden de magnitud.
+
+### 7.8 Valida antes de la corrida real
+
+1. Ejecuta el job con **100,000 registros** contra la cuenta de almacenamiento y la API reales, con la configuración de 7.5.
+2. Observa: mensajes por segundo de ambos lados, `W` p50 y p99, la cantidad de `503` y `429` (ambas deberían ser cero), el largo de `queue01` (debería crecer despacio, no caer a cero), CPU y memoria de los pods.
+3. Ajusta la tasa del productor y la tasa por pod si alguna cantidad no es cero, y luego ejecuta el millón completo.
+
+## 8. Lista de verificación
 
 1. Agrega métricas de tiempo de procesamiento, contadores y mensajes en curso.
 2. Haz una prueba de carga de un pod contra Azure real: encuentra el mejor `worker.concurrency` y luego registra `W`, `t_cpu` y `C_pod`.
@@ -316,7 +429,8 @@ Cuando KEDA reduce réplicas, Kubernetes envía `SIGTERM`. El consumidor deja de
 7. `queueLength` de KEDA = `C_pod × T_target`, no el 5 por defecto.
 8. `terminationGracePeriodSeconds` por encima de `worker.shutdown-grace-period`.
 9. Sondas de liveness y readiness en el puerto de administración (9000).
-10. Vuelve a medir cada vez que cambie la latencia downstream, el tamaño del mensaje o el tamaño del pod.
+10. Para un job masivo que se carga mientras se procesa: limita al productor y agrega un limitador de tasa por pod (sección 7).
+11. Vuelve a medir cada vez que cambie la latencia downstream, el tamaño del mensaje o el tamaño del pod.
 
 ## Referencias
 
