@@ -277,7 +277,26 @@ spec:
   template:
     spec:
       terminationGracePeriodSeconds: 30     # must exceed worker.shutdown-grace-period (20 s)
+      containers:
+        - name: poc-azure-queue
+          ports:
+            - name: management
+              containerPort: 9000           # health probes only; the worker has no HTTP API
+          livenessProbe:
+            httpGet:
+              path: /q/health/live
+              port: management
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /q/health/ready
+              port: management
+            periodSeconds: 10
+            failureThreshold: 3
 ```
+
+El liveness reinicia el pod solo cuando el poller está muerto o detenido, nunca porque Azure no responda. El readiness pasa a `DOWN` mientras las recepciones fallan, lo que pausa un despliegue gradual en lugar de reemplazar pods sanos por pods rotos. Consulta [el diseño del consumidor, sección 3.7](azure-queue-consumer.es.md#37-sondas-de-salud-status).
 
 Cuando KEDA reduce réplicas, Kubernetes envía `SIGTERM`. El consumidor deja de hacer polling, termina los mensajes en curso dentro de `worker.shutdown-grace-period` y finaliza. Todo lo que quede sin terminar lo vuelve a entregar Azure tras su visibility timeout, así que reducir réplicas nunca pierde mensajes. Mantén `terminationGracePeriodSeconds` por encima del período de gracia, o Kubernetes mata el pod a mitad del drenado.
 
@@ -295,7 +314,8 @@ Cuando KEDA reduce réplicas, Kubernetes envía `SIGTERM`. El consumidor deja de
 6. `maxReplicaCount`: `floor(min(queue limit, API limit) / C_pod)` (sección 4.3).
 7. `queueLength` de KEDA = `C_pod × T_target`, no el 5 por defecto.
 8. `terminationGracePeriodSeconds` por encima de `worker.shutdown-grace-period`.
-9. Vuelve a medir cada vez que cambie la latencia downstream, el tamaño del mensaje o el tamaño del pod.
+9. Sondas de liveness y readiness en el puerto de administración (9000).
+10. Vuelve a medir cada vez que cambie la latencia downstream, el tamaño del mensaje o el tamaño del pod.
 
 ## Referencias
 

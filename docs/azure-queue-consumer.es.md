@@ -188,9 +188,31 @@ Los tres pasos comparten un solo plazo (`shutdownGracePeriod`, 20 s por defecto)
 
 `compareAndSet` hace que `onStop` sea seguro de llamar dos veces, o sin un `onStart` previo.
 
+### 3.7 Sondas de salud: `status`
+
+El poller registra cada poll terminado, y `status()` devuelve una instantánea `PollerStatus` para dos checks de MicroProfile Health en `infrastructure/health`:
+
+```java
+recordPoll(true);    // after a receive returns, even with no messages
+recordPoll(false);   // after a receive throws
+```
+
+| Sonda | Endpoint | Falla cuando | Por qué |
+|---|---|---|---|
+| Liveness (`queue01-poller`) | `/q/health/live` | El hilo del poller murió, o no terminó un poll dentro de `worker.poller-stall-timeout` (5 min por defecto) | Solo un reinicio arregla un poller muerto o colgado |
+| Readiness (`queue01-consumer`) | `/q/health/ready` | El consumidor no está en ejecución, o su última recepción falló | Controla los despliegues graduales: una versión con una cadena de conexión o un nombre de cola incorrectos nunca queda lista, así que el despliegue se detiene antes de reemplazar los pods anteriores |
+
+La decisión clave: **los errores de recepción nunca hacen fallar el liveness.** Si Azure se cae, todas las réplicas fallan al mismo tiempo, y reiniciarlas no trae Azure de vuelta; solo agrega ciclos de reinicio y arranques en frío. El poller ya espera y reintenta, así que la caída se refleja en el readiness. Esto se verificó deteniendo Azurite: el readiness pasó a `DOWN`, el liveness siguió en `UP`, y ambos volvieron a `UP` cuando Azurite regresó.
+
+El stall timeout debe superar la pausa legítima más larga entre polls: la recepción más lenta (el SDK de Azure reintenta una llamada fallida durante unos 30 s) o que termine un conjunto completo de mensajes en curso (acotado por los timeouts de REST y de publicación). Cinco minutos dejan un margen amplio.
+
+Antes de `onStart` y mientras se drena en el apagado, el liveness reporta `UP`: no hay nada que un reinicio arregle. El readiness reporta `DOWN`.
+
+El worker no expone ninguna API HTTP, así que `quarkus.http.host-enabled=false` mantiene cerrado el servidor HTTP principal y las sondas se sirven solo en el puerto de administración (`quarkus.management.port`, 9000 por defecto).
+
 ## 4. Casos cubiertos
 
-Cada caso está verificado en `AzureQueueConsumerTest` (15 pruebas, 100% de cobertura de instrucciones, líneas, ramas y métodos).
+Cada caso está verificado en `AzureQueueConsumerTest` (20 pruebas) y `QueueConsumerHealthCheckTest`, con 100% de cobertura de instrucciones, líneas, ramas y métodos.
 
 | Caso | Comportamiento | Prueba |
 |---|---|---|
@@ -210,6 +232,11 @@ Cada caso está verificado en `AzureQueueConsumerTest` (15 pruebas, 100% de cobe
 | Apagado durante el backoff | El poller despierta y termina | `stopEndsPollerDuringReceiveBackoff` |
 | Se interrumpe el hilo de apagado | Detención forzada; se restaura la bandera de interrupción | `stopForcesShutdownWhenCallingThreadIsInterrupted` |
 | Detener dos veces o sin iniciar | No hace nada | `stopWithoutStartIsNoOp` |
+| Estado antes de iniciar y después de detener | No está en ejecución | `statusBeforeStartIsNotRunning`, `statusAfterStopIsNotRunning` |
+| Estado después de un poll | En ejecución, poller vivo, poll reciente, recepción exitosa | `statusReportsSuccessfulPoll` |
+| Estado después de una recepción fallida | Poller vivo, recepción fallida | `statusReportsFailedReceiveAsAPollThatDidNotReachTheQueue` |
+| Muere el hilo del poller | Se reporta como no vivo | `statusReportsDeadPoller` |
+| Reglas de liveness y readiness | Cada combinación de la tabla de 3.7 | `QueueConsumerHealthCheckTest` |
 
 ## 5. Ventajas
 
@@ -236,7 +263,6 @@ Son compromisos deliberados o brechas conocidas. Cada uno indica qué lo cambiar
 | **Sin orden** | Los mensajes se procesan en paralelo y los reintentos regresan más tarde. | Azure Storage Queue no garantiza orden de todos modos. Si el orden importa, usar sesiones de Service Bus o particiones de Kafka. |
 | **Reintentos inmediatos** | Un mensaje fallido se reintenta en cuanto expira su visibility timeout. No hay una demora creciente entre intentos. | Ante una falla, llamar a `updateMessage` con un visibility timeout que crezca con `dequeueCount`. |
 | **Un poller por cola** | Una sola llamada de recepción por ciclo limita el throughput de un pod a unos 32 mensajes por viaje de ida y vuelta. | Suficiente para esta carga. Para más throughput, escalar réplicas (por ejemplo con KEDA según el largo de la cola) antes de agregar pollers. |
-| **Sin señal de salud** | Kubernetes no puede saber si el poller está atascado. | Agregar `quarkus-smallrye-health` con un liveness check sobre la última recepción exitosa del poller. |
 | **Pinning de hilos virtuales en Java 21** | En Java 21, un hilo virtual que se bloquea dentro de un bloque `synchronized` fija (pin) su hilo portador. Con 2 CPU hay solo 2 portadores por defecto. Un pinning intenso en una librería reduciría la concurrencia real. | Vigilarlo con `-Djdk.tracePinnedThreads=full`. Java 24 y posteriores eliminan esta limitación (JEP 491). |
 
 ## 7. Alternativas consideradas

@@ -74,6 +74,15 @@ DEBUG [pe.ar.in.re.GreetingRestAdapter] (queue01-worker-0) [messageId=2ca5aa47-.
 INFO  [pe.ar.ap.se.ProcessMessageService] (queue01-worker-0) [messageId=2ca5aa47-...] Message processed and forwarded
 ```
 
+**5. Check the health probes** on the management port (`curl` ships with Windows 10 and later):
+
+```shell
+curl localhost:9000/q/health/live
+curl localhost:9000/q/health/ready
+```
+
+Both return `"status": "UP"`. Stop Azurite and, within about 30 seconds, readiness turns `DOWN` while liveness stays `UP`: an Azure outage is not a reason to restart the pod. The [consumer design](docs/azure-queue-consumer.md#37-health-probes-status) explains why.
+
 ## Maven local profile
 
 The `pom.xml` has a Maven profile named `local` for day-to-day development. When it is active:
@@ -172,6 +181,8 @@ Do the same for builds meant to be shared or deployed (`mvn package -P '!local'`
 | `WORKER_EMPTY_QUEUE_BACKOFF` | no | `2s` | Pause when the queue is empty or a receive fails |
 | `WORKER_MAX_DELIVERY_ATTEMPTS` | no | `5` | Deliveries before a message is discarded as poison |
 | `WORKER_SHUTDOWN_GRACE_PERIOD` | no | `20s` | Time in-flight messages get to finish on shutdown |
+| `WORKER_POLLER_STALL_TIMEOUT` | no | `5m` | Liveness fails after this long without a finished poll |
+| `MANAGEMENT_PORT` | no | `9000` | Port of the health probes: `/q/health/live`, `/q/health/ready` |
 
 ## Project structure
 
@@ -188,6 +199,7 @@ src/main/java/pe/aravello/
 │   └── service/                Use case implementation: REST call, then publish
 └── infrastructure/
     ├── config/                 Worker tuning (@ConfigMapping)
+    ├── health/                 Liveness and readiness checks of the consumer
     ├── logging/                MDC binding for log correlation
     ├── rest/                   REST client and its GreetingGateway adapter
     └── messaging/azure/

@@ -74,6 +74,15 @@ DEBUG [pe.ar.in.re.GreetingRestAdapter] (queue01-worker-0) [messageId=2ca5aa47-.
 INFO  [pe.ar.ap.se.ProcessMessageService] (queue01-worker-0) [messageId=2ca5aa47-...] Message processed and forwarded
 ```
 
+**5. Revisa las sondas de salud** en el puerto de administración (`curl` viene incluido en Windows 10 y posteriores):
+
+```shell
+curl localhost:9000/q/health/live
+curl localhost:9000/q/health/ready
+```
+
+Ambas devuelven `"status": "UP"`. Detén Azurite y, en unos 30 segundos, el readiness pasa a `DOWN` mientras el liveness sigue en `UP`: una caída de Azure no es motivo para reiniciar el pod. El [diseño del consumidor](docs/azure-queue-consumer.es.md#37-sondas-de-salud-status) explica por qué.
+
 ## Perfil local de Maven
 
 El `pom.xml` tiene un perfil de Maven llamado `local` para el desarrollo diario. Cuando está activo:
@@ -172,6 +181,8 @@ Haz lo mismo para los builds que se vayan a compartir o desplegar (`mvn package 
 | `WORKER_EMPTY_QUEUE_BACKOFF` | no | `2s` | Pausa cuando la cola está vacía o falla una recepción |
 | `WORKER_MAX_DELIVERY_ATTEMPTS` | no | `5` | Entregas antes de descartar un mensaje como poison |
 | `WORKER_SHUTDOWN_GRACE_PERIOD` | no | `20s` | Tiempo que tienen los mensajes en proceso para terminar al apagar |
+| `WORKER_POLLER_STALL_TIMEOUT` | no | `5m` | El liveness falla tras este tiempo sin un poll terminado |
+| `MANAGEMENT_PORT` | no | `9000` | Puerto de las sondas de salud: `/q/health/live`, `/q/health/ready` |
 
 ## Estructura del proyecto
 
@@ -188,6 +199,7 @@ src/main/java/pe/aravello/
 │   └── service/                Implementación del caso de uso: llamada REST y luego publicación
 └── infrastructure/
     ├── config/                 Ajuste del worker (@ConfigMapping)
+    ├── health/                 Checks de liveness y readiness del consumidor
     ├── logging/                Vinculación de MDC para correlación de logs
     ├── rest/                   Cliente REST y su adaptador de GreetingGateway
     └── messaging/azure/

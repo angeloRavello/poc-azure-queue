@@ -277,7 +277,26 @@ spec:
   template:
     spec:
       terminationGracePeriodSeconds: 30     # must exceed worker.shutdown-grace-period (20 s)
+      containers:
+        - name: poc-azure-queue
+          ports:
+            - name: management
+              containerPort: 9000           # health probes only; the worker has no HTTP API
+          livenessProbe:
+            httpGet:
+              path: /q/health/live
+              port: management
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /q/health/ready
+              port: management
+            periodSeconds: 10
+            failureThreshold: 3
 ```
+
+Liveness restarts the pod only when the poller is dead or stalled, never because Azure is unreachable. Readiness turns `DOWN` while receives fail, which pauses a rolling update instead of replacing healthy pods with broken ones. See [the consumer design, section 3.7](azure-queue-consumer.md#37-health-probes-status).
 
 When KEDA scales down, Kubernetes sends `SIGTERM`. The consumer stops polling, finishes in-flight messages within `worker.shutdown-grace-period`, and exits. Anything left unfinished is redelivered by Azure after its visibility timeout, so scaling down never loses messages. Keep `terminationGracePeriodSeconds` above the grace period, or Kubernetes kills the pod mid-drain.
 
@@ -295,7 +314,8 @@ When KEDA scales down, Kubernetes sends `SIGTERM`. The consumer stops polling, f
 6. `maxReplicaCount`: `floor(min(queue limit, API limit) / C_pod)` (section 4.3).
 7. KEDA `queueLength` = `C_pod × T_target`, not the default 5.
 8. `terminationGracePeriodSeconds` above `worker.shutdown-grace-period`.
-9. Re-measure whenever the downstream latency, the message size or the pod size changes.
+9. Liveness and readiness probes on the management port (9000).
+10. Re-measure whenever the downstream latency, the message size or the pod size changes.
 
 ## References
 

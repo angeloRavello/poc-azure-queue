@@ -188,9 +188,31 @@ All three steps share one deadline (`shutdownGracePeriod`, default 20 s). Kubern
 
 `compareAndSet` makes `onStop` safe to call twice, or without a previous `onStart`.
 
+### 3.7 Health probes: `status`
+
+The poller records every finished poll, and `status()` returns a `PollerStatus` snapshot for two MicroProfile Health checks in `infrastructure/health`:
+
+```java
+recordPoll(true);    // after a receive returns, even with no messages
+recordPoll(false);   // after a receive throws
+```
+
+| Probe | Endpoint | Fails when | Why |
+|---|---|---|---|
+| Liveness (`queue01-poller`) | `/q/health/live` | The poller thread died, or it has not finished a poll within `worker.poller-stall-timeout` (default 5 min) | Only a restart fixes a dead or hung poller |
+| Readiness (`queue01-consumer`) | `/q/health/ready` | The consumer is not running, or its latest receive failed | Gates rolling updates: a release with a wrong connection string or queue name never becomes ready, so the rollout stops before old pods are replaced |
+
+The key decision: **receive errors never fail liveness.** If Azure is down, every replica fails at the same time, and restarting them does not bring Azure back; it only adds restart loops and cold starts. The poller already backs off and retries, so the outage shows up in readiness instead. This was verified by stopping Azurite: readiness went `DOWN`, liveness stayed `UP`, and both were `UP` again after Azurite came back.
+
+The stall timeout must exceed the longest legitimate gap between polls: the slowest receive (the Azure SDK retries a failed call for about 30 s) or a full set of in-flight messages finishing (bounded by the REST and publish timeouts). Five minutes leaves a wide margin.
+
+Before `onStart` and while draining on shutdown, liveness reports `UP`: there is nothing a restart would fix. Readiness reports `DOWN`.
+
+The worker serves no HTTP API, so `quarkus.http.host-enabled=false` keeps the main HTTP server closed and the probes are served only on the management port (`quarkus.management.port`, default 9000).
+
 ## 4. Cases covered
 
-Each case is verified in `AzureQueueConsumerTest` (15 tests, 100% instruction, line, branch and method coverage).
+Each case is verified in `AzureQueueConsumerTest` (20 tests) and `QueueConsumerHealthCheckTest`, with 100% instruction, line, branch and method coverage.
 
 | Case | Behavior | Test |
 |---|---|---|
@@ -210,6 +232,11 @@ Each case is verified in `AzureQueueConsumerTest` (15 tests, 100% instruction, l
 | Shutdown during backoff | Poller wakes up and exits | `stopEndsPollerDuringReceiveBackoff` |
 | Shutdown thread interrupted | Forced stop; interrupt flag restored | `stopForcesShutdownWhenCallingThreadIsInterrupted` |
 | Stop twice or without start | No-op | `stopWithoutStartIsNoOp` |
+| Status before start and after stop | Not running | `statusBeforeStartIsNotRunning`, `statusAfterStopIsNotRunning` |
+| Status after a poll | Running, poller alive, recent poll, receive succeeded | `statusReportsSuccessfulPoll` |
+| Status after a failed receive | Poller alive, receive failed | `statusReportsFailedReceiveAsAPollThatDidNotReachTheQueue` |
+| Poller thread dies | Reported as not alive | `statusReportsDeadPoller` |
+| Liveness and readiness rules | Each combination of the table in 3.7 | `QueueConsumerHealthCheckTest` |
 
 ## 5. Advantages
 
@@ -236,7 +263,6 @@ These are deliberate trade-offs or known gaps. Each one lists what would change 
 | **No ordering** | Messages are processed in parallel and retries come back later. | Azure Storage Queue does not guarantee order anyway. If order matters, use Service Bus sessions or Kafka partitions. |
 | **Immediate retries** | A failed message is retried as soon as its visibility timeout expires. There is no growing delay between attempts. | On failure, call `updateMessage` with a visibility timeout that grows with `dequeueCount`. |
 | **One poller per queue** | A single receive call per cycle limits the throughput of one pod to roughly 32 messages per round trip. | Enough for this workload. For more throughput, scale replicas (for example with KEDA on queue length) before adding pollers. |
-| **No health signal** | Kubernetes cannot tell whether the poller is stuck. | Add `quarkus-smallrye-health` with a liveness check on the poller's last successful receive. |
 | **Virtual thread pinning on Java 21** | On Java 21, a virtual thread that blocks inside a `synchronized` block pins its carrier thread. With 2 CPUs there are only 2 carriers by default. Heavy pinning in a library would reduce real concurrency. | Watch for it with `-Djdk.tracePinnedThreads=full`. Java 24 and later remove this limitation (JEP 491). |
 
 ## 7. Alternatives considered
