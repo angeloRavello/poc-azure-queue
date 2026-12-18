@@ -42,17 +42,22 @@ java -jar target/quarkus-app/quarkus-run.jar
 Base package: `pe.aravello`. Dependencies point inward only.
 
 ```
-domain/          Pure Java: message models, domain exceptions. No Quarkus, Azure or Jakarta imports.
+domain/          Pure Java: MessageContext record, domain exceptions. No Quarkus, Azure or Jakarta imports.
 application/
-  port/in/       Use case interfaces (e.g. ProcessMessageUseCase)
-  port/out/      Outbound ports: MessagePublisher, GreetingGateway (REST), etc.
+  port/in/       Use case interfaces (ProcessMessageUseCase)
+  port/out/      Outbound ports: MessagePublisher, GreetingGateway (REST)
   service/       Use case implementations: orchestrate REST call -> publish
 infrastructure/
-  messaging/azure/   QueueClient producers, Azure consumer daemon, Azure publisher adapter
-  messaging/kafka/   Kafka adapters implementing the same ports
-  rest/              @RegisterRestClient interface + adapter implementing the outbound port
-  config/            @ConfigMapping interfaces, CDI producers (@Produces QueueClient)
+  config/            WorkerConfig (@ConfigMapping, worker.* tuning)
+  logging/           MessageLogContext (MDC binding)
+  rest/              @RegisterRestClient interface + GreetingGateway adapter
+  messaging/azure/   AzureQueueClient/AzureQueueProperties bases, shared HttpClient producer,
+                     AzureQueueConsumer (queue01 daemon), AzureQueueMessagePublisher (queue02)
+  messaging/azure/queueNN/   QueueNNProperties + QueueNNClient, one package per queue
+  messaging/kafka/   (future) Kafka adapters implementing the same ports
 ```
+
+`docs/azure-queue-consumer.md` explains the consumer's design, the cases it covers and its known limits; read it before changing `AzureQueueConsumer`.
 
 Key rules:
 
@@ -82,7 +87,26 @@ Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consum
 
 - Competing consumers rely on Azure's visibility timeout. Delete a message only after `queue02` publish succeeds; otherwise it reappears. Size the visibility timeout above the worst-case processing time (REST call + publish).
 - Processing is at-least-once: duplicates are possible across pods, so downstream handling must be idempotent.
-- Handle poison messages using `dequeueCount` (max retries, then move to a poison queue or log and delete).
+- Poison messages: when `dequeueCount > worker.max-delivery-attempts` the consumer logs the payload at ERROR and deletes the message (it is lost). A `queue01-poison` queue with an error envelope is the proposed replacement, still pending a decision.
 - Keep concurrency bounded for 2 CPUs (batch size up to 32 per receive, fixed-size or virtual-thread executor with a semaphore). Back off when the queue is empty instead of busy-polling.
 - Start the daemon on `StartupEvent` and stop it cleanly on `ShutdownEvent` so in-flight messages finish before the pod terminates.
 - Set REST client connect/read timeouts explicitly.
+
+## Local environment
+
+`docs/local-azurite.md` is the source of truth for Azurite (npm or Docker Compose), configuration values and queue clients. Gotchas found while verifying it:
+
+- The Azure CLI rejects `UseDevelopmentStorage=true`; use the explicit `devstoreaccount1` connection string, ideally via `AZURE_STORAGE_CONNECTION_STRING`. The Java SDK accepts the shortcut.
+- In Git Bash, `az ... -o tsv` ends lines with `\r\n`: strip with `tr -d '\r'` before reusing values such as `popReceipt`, or Azurite answers `Authentication failure`.
+- On Windows, stopping `mvn quarkus:dev` from a background task can leave the Quarkus `java.exe` child running and holding port 8089. Check the port and stop that process before restarting.
+
+## Git workflow
+
+- **Commit after every change**, as soon as it builds (and tests pass when code changed). One logical change per commit: do not mix code, docs and config refactors in one commit. Then push: `git push origin master`. Work goes directly to `master`, which tracks `origin/master`; there are no feature branches or PRs in this repository.
+- **Conventional Commits**: `<type>(<scope>): <subject>`.
+  - Types: `feat`, `fix`, `refactor`, `test`, `docs`, `build`, `chore`, `perf`, `ci`.
+  - Scope: the area touched, for example `consumer`, `azure`, `rest`, `config`, `azurite`, `readme`, `claude`, `deps`.
+  - Subject: imperative mood ("add", not "added"), lowercase, no trailing period, at most 72 characters including type and scope.
+  - Body (optional, wrapped at 72): explain **why** and any non-obvious effect, not a line-by-line list of what changed. Separate it from the subject with a blank line.
+  - Breaking changes: `!` after the type or scope, plus a `BREAKING CHANGE:` footer.
+- **No AI attribution**: never add `Co-Authored-By` lines or any mention of AI in commit messages.
