@@ -97,6 +97,7 @@ Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consum
 - Poison messages: when `dequeueCount > worker.max-delivery-attempts` the consumer logs the payload at ERROR and deletes the message (it is lost). A `queue01-poison` queue with an error envelope is the proposed replacement, still pending a decision.
 - Keep concurrency bounded for 2 CPUs (batch size up to 32 per receive, fixed pool of `worker.concurrency` platform threads plus a semaphore). Back off when the queue is empty instead of busy-polling.
 - Health (`quarkus-smallrye-health`, management port 9000, main HTTP server disabled with `quarkus.http.host-enabled=false`): liveness fails only when the poller thread died or stalled beyond `worker.poller-stall-timeout`; readiness fails while receives fail. Never make liveness depend on Azure or the REST API: an outage would restart every replica without fixing anything.
+- Azure Storage Queue targets (2,000 per queue, 20,000 per account) are request rates: each message costs about 2 operations on `queue01` (put + delete + 1/32 receive). There is no rate limiter yet: throughput is `concurrency / W`, so a faster API raises the request rate. `docs/capacity-planning.md` section 7 sizes a 1M-record bulk job loaded while it is processed.
 - Start the daemon on `StartupEvent` and stop it cleanly on `ShutdownEvent` so in-flight messages finish before the pod terminates.
 - Set REST client connect/read timeouts explicitly.
 
