@@ -381,15 +381,17 @@ Sizing concurrency for the average `W` exceeds the limit as soon as the API spee
 | Setting | Value | Why |
 |---|---|---|
 | Producer rate | **800 msg/s**, with a rate limiter | Slightly above the worker so receives stay full (7.2). With puts of about 20 ms, 16 to 32 parallel senders are enough |
-| Replicas | **5**, fixed for the job (`minReplicaCount` = `maxReplicaCount` = 5) | The per-pod rate is computed from this number |
-| `WORKER_CONCURRENCY` | **128** | `5 × 128 = 640` in flight, enough for `W_p99 ≈ 0.85 s` (7.4) |
-| Rate limit per pod (new) | **150 msg/s** | `750 / 5` |
+| Replicas | **4**, fixed for the job (`minReplicaCount` = `maxReplicaCount` = 4) | The platform allows at most 4. The per-pod rate is computed from this number |
+| `WORKER_CONCURRENCY` | **160** | `4 × 160 = 640` in flight, enough for `W_p99 ≈ 0.85 s` (7.4). 160 platform threads per pod is well within the few hundred a pod handles |
+| Rate limit per pod (new) | **187.5 msg/s** | `750 / 4`. A token bucket accepts fractional rates |
 | `WORKER_BATCH_SIZE` | **32** | One receive per 32 messages with a full queue |
 | `WORKER_VISIBILITY_TIMEOUT` | **60s** | Well above `W_p99` plus the REST timeouts (2 s + 10 s) |
-| `quarkus.rest-client.greeting-api.connection-pool-size` | **128** or more | Set it explicitly to at least the concurrency, so no in-flight message waits for a free connection. The default is not sized for 128 parallel calls |
-| Pod resources | **1 CPU, 1 GiB** to start | 150 msg/s × about 1 ms of CPU ≈ 0.15 cores ([load-testing.md](load-testing.md#6-results-measured-on-this-proof-of-concept)). Confirm in a pod |
+| `quarkus.rest-client.greeting-api.connection-pool-size` | **160** or more | Set it explicitly to at least the concurrency, so no in-flight message waits for a free connection. The default is not sized for 128 parallel calls |
+| Pod resources | **1 CPU, 1 GiB** to start | 187.5 msg/s × about 1 ms of CPU ≈ 0.19 cores ([load-testing.md](load-testing.md#6-results-measured-on-this-proof-of-concept)). Confirm in a pod |
 
 Resulting totals: about 750 req/s to the API, about 1,573 operations/s on `queue01`, about 2,300 requests/s on the storage account. Every limit keeps a margin of 20% or more.
+
+If one of the 4 pods is lost during the job, the other 3 keep their own cap: the total drops to `3 × 187.5 ≈ 562` msg/s and the job takes about 30 minutes instead of 22, but no limit is exceeded. That is the point of dividing by `maxReplicaCount`.
 
 ### 7.6 If a limit is hit anyway
 

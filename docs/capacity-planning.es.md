@@ -381,15 +381,17 @@ Dimensionar la concurrencia para el `W` promedio supera el límite apenas la API
 | Configuración | Valor | Por qué |
 |---|---|---|
 | Tasa del productor | **800 msg/s**, con limitador de tasa | Un poco por encima del worker para que las recepciones vengan llenas (7.2). Con puts de unos 20 ms, alcanzan de 16 a 32 envíos en paralelo |
-| Réplicas | **5**, fijas durante el job (`minReplicaCount` = `maxReplicaCount` = 5) | La tasa por pod se calcula con este número |
-| `WORKER_CONCURRENCY` | **128** | `5 × 128 = 640` en curso, suficiente para `W_p99 ≈ 0.85 s` (7.4) |
-| Límite de tasa por pod (nuevo) | **150 msg/s** | `750 / 5` |
+| Réplicas | **4**, fijas durante el job (`minReplicaCount` = `maxReplicaCount` = 4) | La plataforma permite como máximo 4. La tasa por pod se calcula con este número |
+| `WORKER_CONCURRENCY` | **160** | `4 × 160 = 640` en curso, suficiente para `W_p99 ≈ 0.85 s` (7.4). 160 hilos de plataforma por pod está muy dentro de los pocos cientos que maneja un pod |
+| Límite de tasa por pod (nuevo) | **187.5 msg/s** | `750 / 4`. Un token bucket acepta tasas fraccionarias |
 | `WORKER_BATCH_SIZE` | **32** | Una recepción cada 32 mensajes con la cola llena |
 | `WORKER_VISIBILITY_TIMEOUT` | **60s** | Muy por encima de `W_p99` más los timeouts de REST (2 s + 10 s) |
-| `quarkus.rest-client.greeting-api.connection-pool-size` | **128** o más | Defínelo explícitamente en al menos la concurrencia, para que ningún mensaje en curso espere una conexión libre. El valor por defecto no está pensado para 128 llamadas en paralelo |
-| Recursos del pod | **1 CPU, 1 GiB** para empezar | 150 msg/s × cerca de 1 ms de CPU ≈ 0.15 cores ([load-testing.es.md](load-testing.es.md#6-resultados-medidos-en-esta-prueba-de-concepto)). Confírmalo en un pod |
+| `quarkus.rest-client.greeting-api.connection-pool-size` | **160** o más | Defínelo explícitamente en al menos la concurrencia, para que ningún mensaje en curso espere una conexión libre. El valor por defecto no está pensado para 128 llamadas en paralelo |
+| Recursos del pod | **1 CPU, 1 GiB** para empezar | 187.5 msg/s × cerca de 1 ms de CPU ≈ 0.19 cores ([load-testing.es.md](load-testing.es.md#6-resultados-medidos-en-esta-prueba-de-concepto)). Confírmalo en un pod |
 
 Totales resultantes: unas 750 req/s a la API, unas 1,573 operaciones/s en `queue01`, unas 2,300 solicitudes/s en la cuenta de almacenamiento. Cada límite conserva un margen del 20% o más.
+
+Si se pierde uno de los 4 pods durante el job, los otros 3 mantienen su propio tope: el total baja a `3 × 187.5 ≈ 562` msg/s y el job tarda unos 30 minutos en lugar de 22, pero no se supera ningún límite. Ese es el sentido de dividir entre `maxReplicaCount`.
 
 ### 7.6 Si igual se alcanza un límite
 
