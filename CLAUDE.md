@@ -53,6 +53,7 @@ application/
   service/       Use case implementations: orchestrate REST call -> publish
 infrastructure/
   config/            WorkerConfig (@ConfigMapping, worker.* tuning)
+  health/            @Liveness/@Readiness checks reading AzureQueueConsumer.status()
   logging/           MessageLogContext (MDC binding)
   rest/              @RegisterRestClient interface + GreetingGateway adapter
   messaging/azure/   AzureQueueClient/AzureQueueProperties bases, shared HttpClient producer,
@@ -93,6 +94,7 @@ Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consum
 - Processing is at-least-once: duplicates are possible across pods, so downstream handling must be idempotent.
 - Poison messages: when `dequeueCount > worker.max-delivery-attempts` the consumer logs the payload at ERROR and deletes the message (it is lost). A `queue01-poison` queue with an error envelope is the proposed replacement, still pending a decision.
 - Keep concurrency bounded for 2 CPUs (batch size up to 32 per receive, fixed-size or virtual-thread executor with a semaphore). Back off when the queue is empty instead of busy-polling.
+- Health (`quarkus-smallrye-health`, management port 9000, main HTTP server disabled with `quarkus.http.host-enabled=false`): liveness fails only when the poller thread died or stalled beyond `worker.poller-stall-timeout`; readiness fails while receives fail. Never make liveness depend on Azure or the REST API: an outage would restart every replica without fixing anything.
 - Start the daemon on `StartupEvent` and stop it cleanly on `ShutdownEvent` so in-flight messages finish before the pod terminates.
 - Set REST client connect/read timeouts explicitly.
 
