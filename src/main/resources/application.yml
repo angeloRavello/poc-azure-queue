@@ -4,6 +4,13 @@ quarkus:
   log:
     console:
       format: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5p [%c{2.}] (%t) [messageId=%X{messageId}] %s%e%n"
+    category:
+      # The Azure SDK sets Content-Length, which java.net.http.HttpClient forbids, so it
+      # warns on every request. The SDK already passes the length to the body publisher,
+      # so the JDK sends the same header itself. That warning is the only WARN on this
+      # logger; errors still show.
+      "com.azure.core.http.jdk.httpclient.JdkHttpClient":
+        level: ERROR
   # The worker serves no HTTP API: keep the main HTTP server closed and expose only the
   # management interface for health probes (/q/health/live and /q/health/ready).
   http:
