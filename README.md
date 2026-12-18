@@ -48,7 +48,13 @@ az storage queue create -n queue01 --only-show-errors
 az storage queue create -n queue02 --only-show-errors
 ```
 
-**2. Start the application** with the `local` profile. It points to Azurite and starts the WireMock stub on port 8089:
+**2. Start the application** with the `local` profile. It points to Azurite and starts the WireMock stub on port 8089. With the [Maven local profile](#maven-local-profile) enabled (recommended):
+
+```shell
+mvn quarkus:dev
+```
+
+Without it, select the Quarkus profile by hand:
 
 ```shell
 mvn quarkus:dev -Dquarkus.profile=local
@@ -68,6 +74,87 @@ DEBUG [pe.ar.ap.se.ProcessMessageService] (queue01-worker-0) [messageId=2ca5aa47
 DEBUG [pe.ar.in.re.GreetingRestAdapter] (queue01-worker-0) [messageId=2ca5aa47-...] Greeting service responded: {"message":"hello world"}
 INFO  [pe.ar.ap.se.ProcessMessageService] (queue01-worker-0) [messageId=2ca5aa47-...] Message processed and forwarded
 ```
+
+## Maven local profile
+
+The `pom.xml` has a Maven profile named `local` for day-to-day development. When it is active:
+
+| Setting | Effect |
+|---|---|
+| `quarkus.profile=local` | Quarkus starts with `application-local.yml` (Azurite + WireMock), so `mvn quarkus:dev` needs no extra flags |
+| `skipTests=true`, `jacoco.skip=true` | Unit tests and the coverage report are skipped in every Maven command |
+| `quarkus.test.continuous-testing=disabled` | Dev mode does not prepare continuous testing |
+| `quarkus.analytics.disabled=true` | No Quarkus build analytics prompt or upload |
+| `quarkus.*.devservices.enabled=false` | Every Dev Service that starts containers is off: Docker Compose, Kubernetes, HashiCorp Vault, Kafka, AMQP, RabbitMQ, Pulsar, Apicurio Registry, Azure Blob, databases, MongoDB, Redis, Infinispan, Elasticsearch, Keycloak and the observability stack |
+| `quarkus.wiremock.devservices.enabled=true` | The WireMock Dev Service stays on: it runs in-process, without Docker, and stubs the greeting API |
+
+Dev Services are switched off one by one on purpose. The global switch `quarkus.devservices.enabled=false` would be shorter, but it also turns off WireMock, even when WireMock is explicitly enabled. Keys for extensions that are not in the project are harmless, so the profile keeps working when one of them is added.
+
+Known limit: while any Dev Service is enabled (WireMock here), Quarkus still probes the container runtime at startup, which you can see as `Testcontainers` and `Docker` lines in the log. It costs about one second and does not start any container.
+
+### Activation
+
+The profile activates automatically when the environment variable **`PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV`** is `true`. The long, project-specific name avoids clashes with variables of other projects. Keep it in upper case: Maven on Windows upper-cases environment variable names before matching them.
+
+You can also activate it for a single command without the variable:
+
+```shell
+mvn quarkus:dev -Plocal
+```
+
+### Set the variable on Windows
+
+**Permanently, for your user** (no admin rights). Open a new terminal afterwards: already open terminals, and IDEs started before the change, do not see it.
+
+```powershell
+# PowerShell
+[Environment]::SetEnvironmentVariable('PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV', 'true', 'User')
+```
+
+```bat
+:: cmd
+setx PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV true
+```
+
+Or with the GUI: Start menu → *Edit environment variables for your account* → **User variables** → **New** → name `PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV`, value `true`.
+
+To remove it:
+
+```powershell
+[Environment]::SetEnvironmentVariable('PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV', $null, 'User')
+```
+
+### Set the variable from the command line (current terminal only)
+
+| Shell | Command |
+|---|---|
+| PowerShell | `$env:PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV = 'true'` |
+| cmd | `set PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true` |
+| Git Bash, Linux, macOS | `export PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true` |
+
+For one command only (Git Bash, Linux, macOS):
+
+```shell
+PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true mvn quarkus:dev
+```
+
+To make it permanent on Linux or macOS, add the `export` line to `~/.bashrc` or `~/.zshrc`.
+
+### In IntelliJ IDEA
+
+Either restart the IDE after setting the user variable, or add `PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true` under **Environment variables** in the Maven run configuration. The **Maven** tool window also lets you tick the `local` profile by hand.
+
+### Running the tests while the variable is set
+
+With the profile active, `mvn test` prints `Tests are skipped.` Disable the profile for that command:
+
+```shell
+mvn test -P '!local'
+```
+
+The quotes stop Bash and PowerShell from interpreting `!`. In cmd, write it without quotes: `mvn test -P !local`.
+
+Do the same for builds meant to be shared or deployed (`mvn package -P '!local'`), so the jar is built and tested like in CI.
 
 ## Configuration
 
@@ -124,6 +211,8 @@ Each queue has its own typed client, so injection needs no CDI qualifiers. To ad
 5. Inject `Queue03Client` where it is needed.
 
 ## Tests and build
+
+If the [Maven local profile](#maven-local-profile) is active, add `-P '!local'` to these commands, or tests are skipped.
 
 ```shell
 mvn test                                  # unit tests + JaCoCo report in target/site/jacoco/index.html

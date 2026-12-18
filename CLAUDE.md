@@ -21,6 +21,8 @@ No Maven wrapper is committed; use the system `mvn`.
 ```shell
 docker compose up -d                      # Azurite on :10001 with queue01/queue02 created (or npm, see docs/local-azurite.md)
 mvn quarkus:dev -Dquarkus.profile=local   # Azurite + WireMock stub (src/test/resources/wiremock) on :8089
+mvn quarkus:dev -Plocal                   # same, via the Maven `local` profile (auto-active when env PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true)
+mvn test -P '!local'                      # the `local` profile sets skipTests=true: disable it to run tests
 mvn clean package                     # build target/quarkus-app/quarkus-run.jar
 mvn clean package -DskipTests
 mvn test -Dtest=ClassName#method      # single test; do not call `mvn surefire:test` directly (skips dependency:properties, so the Mockito -javaagent path is unresolved and the fork crashes)
@@ -98,6 +100,7 @@ Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consum
 
 - The Azure CLI rejects `UseDevelopmentStorage=true`; use the explicit `devstoreaccount1` connection string, ideally via `AZURE_STORAGE_CONNECTION_STRING`. The Java SDK accepts the shortcut.
 - In Git Bash, `az ... -o tsv` ends lines with `\r\n`: strip with `tr -d '\r'` before reusing values such as `popReceipt`, or Azurite answers `Authentication failure`.
+- Maven `local` profile (pom.xml): sets `quarkus.profile=local`, skips tests and JaCoCo, and disables container-based Dev Services one by one. Never use the global `quarkus.devservices.enabled=false`: it also kills the WireMock Dev Service even when WireMock is explicitly enabled. The env var name must stay upper case (Maven on Windows upper-cases `env.*` keys). Verify test results with `-P '!local'` if the env var is set in your shell.
 - On Windows, stopping `mvn quarkus:dev` from a background task can leave the Quarkus `java.exe` child running and holding port 8089. Check the port and stop that process before restarting.
 
 ## Git workflow

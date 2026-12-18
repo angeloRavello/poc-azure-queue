@@ -127,6 +127,8 @@ QUEUE02_CONNECTION_STRING=UseDevelopmentStorage=true
 mvn quarkus:dev -Dquarkus.profile=local
 ```
 
+With the Maven `local` profile active (environment variable `PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true`, see the README), plain `mvn quarkus:dev` is enough.
+
 The `local` profile also starts a WireMock stub of the greeting API on port 8089, so no other service is needed.
 
 Send a message to `queue01`:
