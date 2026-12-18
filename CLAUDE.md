@@ -83,7 +83,7 @@ Key rules:
 
 ## Runtime and scaling concerns
 
-Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consume the same queue concurrently. Design for that:
+Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consume the same queue concurrently. `docs/capacity-planning.md` covers sizing, `worker.concurrency` tuning and KEDA autoscaling (the workload is I/O bound: scale on queue length, not CPU). Design for that:
 
 - Competing consumers rely on Azure's visibility timeout. Delete a message only after `queue02` publish succeeds; otherwise it reappears. Size the visibility timeout above the worst-case processing time (REST call + publish).
 - Processing is at-least-once: duplicates are possible across pods, so downstream handling must be idempotent.
