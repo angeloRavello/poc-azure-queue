@@ -205,7 +205,11 @@ QUEUE02_CONNECTION_STRING=UseDevelopmentStorage=true
 mvn quarkus:dev -Dquarkus.profile=local
 ```
 
-With the Maven `local` profile active (environment variable `PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true`, see the README), plain `mvn quarkus:dev` is enough.
+With the Maven `local` profile, set the variable on the same line instead (see the README for cmd and PowerShell):
+
+```shell
+ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev
+```
 
 The `local` profile also starts a WireMock stub of the greeting API on port 8089, so no other service is needed.
 

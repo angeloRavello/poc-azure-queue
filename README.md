@@ -47,10 +47,21 @@ az storage queue create -n queue01 --only-show-errors
 az storage queue create -n queue02 --only-show-errors
 ```
 
-**3. Start the application** with the `local` profile. It points to Azurite and starts the WireMock stub on port 8089. With the [Maven local profile](#maven-local-profile) enabled (recommended):
+**3. Start the application** with the `local` profile. It points to Azurite and starts the WireMock stub on port 8089. Set `ENABLE_MAVEN_LOCAL_PROFILE=true` on the same line to enable the [Maven local profile](#maven-local-profile) (recommended):
 
 ```shell
-mvn quarkus:dev
+# Git Bash, Linux, macOS
+ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev
+```
+
+```bat
+:: cmd
+set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn quarkus:dev
+```
+
+```powershell
+# PowerShell
+$env:ENABLE_MAVEN_LOCAL_PROFILE='true'; mvn quarkus:dev
 ```
 
 Without it, select the Quarkus profile by hand:
@@ -102,7 +113,7 @@ Known limit: while any Dev Service is enabled (WireMock here), Quarkus still pro
 
 ### Activation
 
-The profile activates automatically when the environment variable **`PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV`** is `true`. The long, project-specific name avoids clashes with variables of other projects. Keep it in upper case: Maven on Windows upper-cases environment variable names before matching them.
+The profile activates automatically when the environment variable **`ENABLE_MAVEN_LOCAL_PROFILE`** is `true`. Keep it in upper case: Maven on Windows upper-cases environment variable names before matching them.
 
 You can also activate it for a single command without the variable:
 
@@ -116,41 +127,50 @@ mvn quarkus:dev -Plocal
 
 ```powershell
 # PowerShell
-[Environment]::SetEnvironmentVariable('PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV', 'true', 'User')
+[Environment]::SetEnvironmentVariable('ENABLE_MAVEN_LOCAL_PROFILE', 'true', 'User')
 ```
 
 ```bat
 :: cmd
-setx PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV true
+setx ENABLE_MAVEN_LOCAL_PROFILE true
 ```
 
-Or with the GUI: Start menu → *Edit environment variables for your account* → **User variables** → **New** → name `PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV`, value `true`.
+Or with the GUI: Start menu → *Edit environment variables for your account* → **User variables** → **New** → name `ENABLE_MAVEN_LOCAL_PROFILE`, value `true`.
 
 To remove it:
 
 ```powershell
-[Environment]::SetEnvironmentVariable('PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV', $null, 'User')
+[Environment]::SetEnvironmentVariable('ENABLE_MAVEN_LOCAL_PROFILE', $null, 'User')
 ```
 
-### Set the variable from the command line (current terminal only)
+### Set the variable on the command line
 
-| Shell | Command |
-|---|---|
-| PowerShell | `$env:PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV = 'true'` |
-| cmd | `set PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true` |
-| Git Bash, Linux, macOS | `export PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true` |
-
-For one command only (Git Bash, Linux, macOS):
+Set it on the same line as the Maven command:
 
 ```shell
-PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true mvn quarkus:dev
+# Git Bash, Linux, macOS
+ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev
 ```
 
-To make it permanent on Linux or macOS, add the `export` line to `~/.bashrc` or `~/.zshrc`.
+```bat
+:: cmd
+set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn quarkus:dev
+```
+
+```powershell
+# PowerShell
+$env:ENABLE_MAVEN_LOCAL_PROFILE='true'; mvn quarkus:dev
+```
+
+- **Git Bash, Linux, macOS**: the variable applies to that command only.
+- **cmd**: write `&&` right after `true`, with no space. `set ENABLE_MAVEN_LOCAL_PROFILE=true && mvn quarkus:dev` stores `true ` with a trailing space, and the profile does not activate. The variable stays set until you close that window.
+- **PowerShell**: the variable stays set until you close that terminal.
+
+To make it permanent on Linux or macOS, add `export ENABLE_MAVEN_LOCAL_PROFILE=true` to `~/.bashrc` or `~/.zshrc`.
 
 ### In IntelliJ IDEA
 
-Either restart the IDE after setting the user variable, or add `PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true` under **Environment variables** in the Maven run configuration. The **Maven** tool window also lets you tick the `local` profile by hand.
+Either restart the IDE after setting the user variable, or add `ENABLE_MAVEN_LOCAL_PROFILE=true` under **Environment variables** in the Maven run configuration. The **Maven** tool window also lets you tick the `local` profile by hand.
 
 ### Running the tests while the variable is set
 
