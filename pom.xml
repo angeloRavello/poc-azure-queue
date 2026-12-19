@@ -208,14 +208,14 @@
         <profile>
             <!--
                 Local development. Activated automatically when the environment variable
-                PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV=true, or explicitly with -Plocal.
+                ENABLE_MAVEN_LOCAL_PROFILE=true, or explicitly with -Plocal.
                 Maven on Windows upper-cases environment variable names, so keep it upper case.
                 See README "Maven local profile".
             -->
             <id>local</id>
             <activation>
                 <property>
-                    <name>env.PE_ARAVELLO_POC_AZURE_QUEUE_LOCAL_DEV</name>
+                    <name>env.ENABLE_MAVEN_LOCAL_PROFILE</name>
                     <value>true</value>
                 </property>
             </activation>
