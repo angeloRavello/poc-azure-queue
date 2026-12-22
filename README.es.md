@@ -6,9 +6,12 @@ Prueba de concepto y estructura de referencia para un worker asíncrono con Quar
 
 El worker es un daemon (no expone ninguna API HTTP). Por cada mensaje de `queue01`:
 
-1. Llama a la API REST de saludos (`POST /api/v1/greetings/{messageId}` con body, query param y headers).
-2. Publica la respuesta JSON en `queue02`.
-3. Elimina el mensaje original de `queue01`, solo después de que la publicación tenga éxito.
+1. Llama a API Procesor (`POST /api/v1/processes/{processId}` con body, query param, headers y un token Bearer).
+2. Envía el resultado a Kafka (por ahora, un adaptador mock que solo registra logs).
+3. Publica el resultado en `queue02`.
+4. Elimina el mensaje original de `queue01`, solo después de que la publicación tenga éxito.
+
+El cliente REST se genera a partir de un contrato OpenAPI, y un token Bearer por pod se renueva en segundo plano. Consulta [docs/api-procesor-client.es.md](docs/api-procesor-client.es.md).
 
 La entrega es at-least-once (al menos una vez) y el worker está diseñado para ejecutarse como varias réplicas en paralelo (1.5 GiB de RAM y 2 CPU por pod). Consulta [docs/azure-queue-consumer.es.md](docs/azure-queue-consumer.es.md) para ver cómo funciona el consumidor.
 
@@ -16,8 +19,10 @@ La entrega es at-least-once (al menos una vez) y el worker está diseñado para 
 
 - Java 21, Quarkus 3.33, Maven
 - Azure Storage Queue con el SDK oficial de Azure (`azure-storage-queue`), sobre el cliente HTTP del JDK
-- Quarkus REST Client, Lombok, JBoss Logging
-- WireMock (dev service) para simular la API de saludos en local
+- Quarkus REST Client, con el cliente generado desde OpenAPI por `quarkus-openapi-generator` (línea LTS), y Quarkus Scheduler
+- Kafka detrás de un puerto, por ahora con un adaptador mock
+- Lombok, JBoss Logging
+- WireMock (dev service) para simular API Procesor y el servidor de autenticación en local
 - JUnit 5, Mockito y JaCoCo para las pruebas unitarias
 
 ## Requisitos
@@ -47,7 +52,7 @@ az storage queue create -n queue01 --only-show-errors
 az storage queue create -n queue02 --only-show-errors
 ```
 
-**3. Inicia la aplicación** con el perfil `local`. Apunta a Azurite e inicia el stub de WireMock en el puerto 8089. Define `ENABLE_MAVEN_LOCAL_PROFILE=true` en la misma línea para habilitar el [perfil local de Maven](#perfil-local-de-maven) (recomendado):
+**3. Inicia la aplicación** con el perfil `local`. Apunta a Azurite e inicia los stubs de WireMock (API Procesor y servidor de autenticación) en el puerto 8089. Define `ENABLE_MAVEN_LOCAL_PROFILE=true` en la misma línea para habilitar el [perfil local de Maven](#perfil-local-de-maven) (recomendado):
 
 ```shell
 # Git Bash, Linux, macOS
@@ -77,11 +82,11 @@ az storage message put -q queue01 --content "{\"name\":\"world\"}" --only-show-e
 az storage message peek -q queue02 --only-show-errors --query "[].content" -o tsv
 ```
 
-El segundo comando imprime `{"message":"hello world"}`. El log de la aplicación muestra cada paso con el mismo `messageId`:
+El segundo comando imprime `{"processId":"<messageId>","status":"PROCESSED","message":"hello world"}`. El log de la aplicación muestra cada paso con el mismo `messageId`, incluido el mock de Kafka:
 
 ```
 DEBUG [pe.ar.ap.se.ProcessMessageService] (queue01-worker-0) [messageId=2ca5aa47-...] Processing message, attempt 1
-DEBUG [pe.ar.in.re.GreetingRestAdapter] (queue01-worker-0) [messageId=2ca5aa47-...] Greeting service responded: {"message":"hello world"}
+INFO  [pe.ar.in.me.ka.MockKafkaEventPublisher] (queue01-worker-0) [messageId=2ca5aa47-...] [mock] Kafka record sent to topic processed-records, key <correlationId>: {"processId":"2ca5aa47-...","status":"PROCESSED","message":"hello world"}
 INFO  [pe.ar.ap.se.ProcessMessageService] (queue01-worker-0) [messageId=2ca5aa47-...] Message processed and forwarded
 ```
 
@@ -92,7 +97,7 @@ curl localhost:9000/q/health/live
 curl localhost:9000/q/health/ready
 ```
 
-Ambas devuelven `"status": "UP"`. Detén Azurite y, en unos 30 segundos, el readiness pasa a `DOWN` mientras el liveness sigue en `UP`: una caída de Azure no es motivo para reiniciar el pod. El [diseño del consumidor](docs/azure-queue-consumer.es.md#37-sondas-de-salud-status) explica por qué.
+Ambas devuelven `"status": "UP"`; el readiness lista dos checks, el consumidor y `api-procesor-token` (hay un token Bearer utilizable en caché). Detén Azurite y, en unos 30 segundos, el readiness pasa a `DOWN` mientras el liveness sigue en `UP`: una caída de Azure no es motivo para reiniciar el pod. El [diseño del consumidor](docs/azure-queue-consumer.es.md#37-sondas-de-salud-status) explica por qué.
 
 ## Perfil local de Maven
 
@@ -105,7 +110,7 @@ El `pom.xml` tiene un perfil de Maven llamado `local` para el desarrollo diario.
 | `quarkus.test.continuous-testing=disabled` | El modo dev no prepara las pruebas continuas |
 | `quarkus.analytics.disabled=true` | Sin aviso ni envío de analíticas de build de Quarkus |
 | `quarkus.*.devservices.enabled=false` | Todo Dev Service que inicia contenedores está desactivado: Docker Compose, Kubernetes, HashiCorp Vault, Kafka, AMQP, RabbitMQ, Pulsar, Apicurio Registry, Azure Blob, bases de datos, MongoDB, Redis, Infinispan, Elasticsearch, Keycloak y el stack de observabilidad |
-| `quarkus.wiremock.devservices.enabled=true` | El Dev Service de WireMock se mantiene activo: corre dentro del mismo proceso, sin Docker, y simula la API de saludos |
+| `quarkus.wiremock.devservices.enabled=true` | El Dev Service de WireMock se mantiene activo: corre dentro del mismo proceso, sin Docker, y simula API Procesor y el servidor de autenticación |
 
 Los Dev Services se desactivan uno por uno a propósito. El interruptor global `quarkus.devservices.enabled=false` sería más corto, pero también apaga WireMock, incluso cuando WireMock está habilitado explícitamente. Las claves de extensiones que no están en el proyecto son inofensivas, así que el perfil sigue funcionando cuando se agrega alguna de ellas.
 
@@ -194,7 +199,15 @@ Haz lo mismo para los builds que se vayan a compartir o desplegar (`mvn package 
 | `QUEUE01_CONNECTION_STRING` | sí | | Cadena de conexión de la cola de entrada |
 | `QUEUE02_NAME` | sí | | Nombre de la cola de salida |
 | `QUEUE02_CONNECTION_STRING` | sí | | Cadena de conexión de la cola de salida |
-| `GREETING_API_URL` | sí | | URL base de la API de saludos |
+| `API_PROCESOR_URL` | sí | | URL base de API Procesor |
+| `API_PROCESOR_CHANNEL_ID` | sí | | Valor enviado en `X-Channel-Id` en cada llamada |
+| `AUTH_SERVER_URL` | sí | | URL base del servidor de autenticación (`POST /oauth2/token`) |
+| `AUTH_CLIENT_ID` | sí | | Client id de OAuth |
+| `AUTH_CLIENT_SECRET` | sí | | Client secret de OAuth |
+| `AUTH_REFRESH_BEFORE_EXPIRY` | no | `60s` | Cuánto antes de expirar se reemplaza el token (4 min para un token de 5 min) |
+| `AUTH_REFRESH_CHECK_INTERVAL` | no | `15s` | Cada cuánto el scheduler revisa si toca renovar |
+| `AUTH_FAILURE_BACKOFF` | no | `5s` | Tras una solicitud de token fallida, cuánto tiempo fallan rápido los llamadores antes de volver a llamar al servidor de autenticación |
+| `KAFKA_TOPIC` | no | `processed-records` | Tópico del mock de Kafka |
 | `WORKER_CONCURRENCY` | no | `16` | Mensajes procesados en paralelo por instancia |
 | `WORKER_BATCH_SIZE` | no | `16` | Mensajes obtenidos por recepción (máximo de Azure: 32) |
 | `WORKER_VISIBILITY_TIMEOUT` | no | `60s` | Tiempo que un mensaje recibido permanece oculto. Debe superar el tiempo de procesamiento en el peor caso |
@@ -215,13 +228,16 @@ src/main/java/pe/aravello/
 │   └── exception/
 ├── application/
 │   ├── port/in/                Contratos de casos de uso (ProcessMessageUseCase)
-│   ├── port/out/               Contratos con el mundo exterior (GreetingGateway, MessagePublisher)
-│   └── service/                Implementación del caso de uso: llamada REST y luego publicación
+│   ├── port/out/               Contratos con el mundo exterior (ProcessorGateway, EventPublisher, MessagePublisher)
+│   └── service/                Implementación del caso de uso: API Procesor, Kafka y luego queue02
 └── infrastructure/
     ├── config/                 Ajuste del worker (@ConfigMapping)
     ├── health/                 Checks de liveness y readiness del consumidor
     ├── logging/                Vinculación de MDC para correlación de logs
-    ├── rest/                   Cliente REST y su adaptador de GreetingGateway
+    ├── rest/
+    │   ├── apiprocesor/        Adaptador de ProcessorGateway + proveedor de credenciales (token Bearer)
+    │   └── auth/               Cliente del servidor de autenticación, AccessTokenCache, job de renovación
+    ├── messaging/kafka/        Adaptador de EventPublisher (mock: solo logs)
     └── messaging/azure/
         ├── AzureQueueClient        Cliente base: recibir, eliminar, enviar
         ├── AzureQueueProperties    Configuración base: name, connection-string
@@ -229,6 +245,9 @@ src/main/java/pe/aravello/
         ├── AzureQueueMessagePublisher   Adaptador de MessagePublisher sobre queue02
         ├── queue01/                Queue01Properties + Queue01Client
         └── queue02/                Queue02Properties + Queue02Client
+
+src/main/resources/openapi/api-procesor-v1.yaml   Contrato OpenAPI de API Procesor
+target/generated-sources/open-api/                Cliente generado (salida del build, nunca se edita)
 ```
 
 ### Agregar una cola
@@ -257,6 +276,7 @@ Usa `mvn test`, no `mvn surefire:test`. Mockito se ejecuta como Java agent cuya 
 ## Documentación
 
 - [docs/local-azurite.es.md](docs/local-azurite.es.md): configuración local de Azurite, valores de configuración y clientes de colas (Storage Explorer, Azure CLI, VS Code).
+- [docs/api-procesor-client.es.md](docs/api-procesor-client.es.md): el cliente generado de API Procesor, el origen de cada header, el token Bearer compartido y su renovación programada.
 - [docs/azure-queue-consumer.es.md](docs/azure-queue-consumer.es.md): cómo funciona el consumidor, los casos que cubre y sus compromisos (trade-offs).
 - [docs/capacity-planning.es.md](docs/capacity-planning.es.md): cómo dimensionar pods, ajustar la concurrencia, calcular réplicas y configurar el autoescalado con KEDA según el largo de la cola.
-- [docs/load-testing.es.md](docs/load-testing.es.md): prueba de carga local con miles de mensajes acumulados y un stub lento de la API de saludos, y qué puede y qué no puede medir.
+- [docs/load-testing.es.md](docs/load-testing.es.md): prueba de carga local con miles de mensajes acumulados y un stub lento de API Procesor, y qué puede y qué no puede medir.

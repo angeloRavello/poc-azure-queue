@@ -211,7 +211,7 @@ Con el perfil `local` de Maven, define la variable en la misma línea (consulta 
 ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev
 ```
 
-El perfil `local` también inicia un stub de WireMock de la API de saludos en el puerto 8089, así que no se necesita ningún otro servicio.
+El perfil `local` también inicia stubs de WireMock de API Procesor y del servidor de autenticación en el puerto 8089, así que no se necesita ningún otro servicio.
 
 Envía un mensaje a `queue01` y lee el resultado de `queue02` (funciona en cmd y Git Bash):
 
@@ -220,7 +220,7 @@ az storage message put -q queue01 --content "{\"name\":\"world\"}" --only-show-e
 az storage message peek -q queue02 --only-show-errors --query "[].content" -o tsv
 ```
 
-La aplicación registra `Message processed and forwarded`, y el segundo comando imprime la respuesta de la API de saludos: `{"message":"hello world"}`.
+La aplicación registra `Message processed and forwarded`, y el segundo comando imprime el resultado: `{"processId":"<messageId>","status":"PROCESSED","message":"hello world"}`. El log también muestra la línea `[mock] Kafka record sent to topic ...`. Consulta [api-procesor-client.es.md](api-procesor-client.es.md).
 
 ## Clientes
 

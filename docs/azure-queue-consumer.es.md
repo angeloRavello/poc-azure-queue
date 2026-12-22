@@ -11,7 +11,7 @@ Ningún consumidor de colas es "el mejor" en abstracto. Este es el que mejor se 
 | Azure Storage Queue, SDK oficial, sin Camel | Azure Storage Queue no tiene modo push, así que el consumidor debe hacer **polling**. |
 | Varias réplicas consumen la misma cola | Se apoya en el **visibility timeout** de Azure para los consumidores competidores, y acepta la entrega **at-least-once** (al menos una vez). |
 | 2 CPU y 1.5 GiB por pod | **Acotar** el trabajo en curso y nunca retener mensajes que todavía no se pueden procesar. |
-| El trabajo está limitado por I/O (una llamada REST y una escritura en cola) | Bloquear en I/O dentro de un **pool acotado de hilos de plataforma**, un mensaje por hilo. |
+| El trabajo está limitado por I/O (una llamada REST, un envío a Kafka y una escritura en cola) | Bloquear en I/O dentro de un **pool acotado de hilos de plataforma**, un mensaje por hilo. |
 | El runtime es **Java 21** | **Sin hilos virtuales**: en Java 21 fijan su hilo portador dentro de `synchronized` (ver la sección 7). |
 | Los logs deben correlacionarse por mensaje | Procesar cada mensaje **de principio a fin en un solo hilo**, para que el MDC del logging siga siendo válido. |
 | Kubernetes detiene los pods en cualquier momento | **Apagado ordenado** que termina el trabajo en curso dentro de un plazo. |
@@ -43,7 +43,7 @@ StartupEvent ──► queue01-poller (1 platform thread)    queue01-worker-N (f
 ```
 
 - **Un solo poller** habla con Azure para obtener mensajes. Un único consumidor de la cola mantiene bajo el número de llamadas de recepción y hace simple la contabilidad de permisos.
-- **Un hilo worker por mensaje** ejecuta todo el flujo: caso de uso, llamada REST, publicación, eliminación. Los workers salen de un pool fijo de `worker.concurrency` hilos de plataforma. El semáforo nunca deja entrar más mensajes que hilos tiene el pool, así que la cola del pool queda vacía y ningún mensaje espera oculto en memoria.
+- **Un hilo worker por mensaje** ejecuta todo el flujo: caso de uso, llamada REST, envío a Kafka, publicación, eliminación. Los workers salen de un pool fijo de `worker.concurrency` hilos de plataforma. El semáforo nunca deja entrar más mensajes que hilos tiene el pool, así que la cola del pool queda vacía y ningún mensaje espera oculto en memoria.
 - **Un semáforo es el único control de concurrencia.** Sus permisos son los espacios de procesamiento del pod (`worker.concurrency`, por defecto 16).
 
 ## 3. Recorrido por el código
@@ -261,7 +261,7 @@ Son compromisos deliberados o brechas conocidas. Cada uno indica qué lo cambiar
 | **Costo del polling** | Azure cobra por operación. Un pod inactivo hace unas 43,200 llamadas de recepción por día con un backoff de 2 s, multiplicadas por el número de réplicas. | Backoff exponencial en recepciones vacías, por ejemplo de 1 s hasta 30 s, reiniciado con el primer mensaje. |
 | **Los mensajes poison se eliminan** | Después de `maxDeliveryAttempts` el payload sobrevive solo en una línea de log de nivel ERROR. | Moverlos a una cola `queue01-poison` dentro de un envelope (payload, intentos, último error, timestamp) antes de eliminarlos. |
 | **Visibility timeout fijo** | Si el procesamiento tarda más que `visibilityTimeout`, el mensaje reaparece mientras aún se está procesando, y otra réplica lo procesa en paralelo. | Mantener `visibilityTimeout` por encima de los timeouts REST más el tiempo de publicación (ahora 60 s frente a 12 s de timeouts REST). Para trabajo largo, extender la visibilidad con `updateMessage` mientras se procesa. |
-| **At-least-once, no exactly-once** | Son posibles los duplicados: un timeout como el anterior, o un `delete` fallido tras una publicación exitosa, que publica la respuesta en `queue02` dos veces. | Hacer idempotente el procesamiento downstream, por ejemplo deduplicando por el `messageId` original. Una cola no puede ofrecer exactly-once por sí sola. |
+| **At-least-once, no exactly-once** | Son posibles los duplicados: un timeout como el anterior, o un `delete` fallido tras una publicación exitosa, que envía el registro a Kafka y publica en `queue02` dos veces. | Hacer idempotente el procesamiento downstream, por ejemplo deduplicando por el `messageId` original. Una cola no puede ofrecer exactly-once por sí sola. |
 | **Sin orden** | Los mensajes se procesan en paralelo y los reintentos regresan más tarde. | Azure Storage Queue no garantiza orden de todos modos. Si el orden importa, usar sesiones de Service Bus o particiones de Kafka. |
 | **Reintentos inmediatos** | Un mensaje fallido se reintenta en cuanto expira su visibility timeout. No hay una demora creciente entre intentos. | Ante una falla, llamar a `updateMessage` con un visibility timeout que crezca con `dequeueCount`. |
 | **Un poller por cola** | Una sola llamada de recepción por ciclo limita el throughput de un pod a unos 32 mensajes por viaje de ida y vuelta. | Suficiente para esta carga. Para más throughput, escalar réplicas (por ejemplo con KEDA según el largo de la cola) antes de agregar pollers. |

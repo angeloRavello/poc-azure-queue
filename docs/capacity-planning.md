@@ -10,7 +10,7 @@ The method in one sentence: **measure one pod, compute its throughput with Littl
 
 ## 1. Why this workload scales on concurrency, not CPU
 
-Each message spends almost all its time **waiting**: on the greeting REST API, on the publish to `queue02`, and on the delete in `queue01`. The CPU work per message (JSON, TLS, logging) is a few milliseconds.
+Each message spends almost all its time **waiting**: on API Procesor, on the publish to `queue02`, and on the delete in `queue01`. The CPU work per message (JSON, TLS, logging) is a few milliseconds.
 
 Two consequences drive everything below:
 
@@ -139,7 +139,7 @@ max_replicas = floor( min(queue_limit, api_limit) / C_pod )
 
 - `queue_limit`: the messages per second one queue can move. Azure's target is 2,000 per second per queue, but count it in **operations**: every put, receive and delete is a request to the same queue. On `queue01` each message costs about 2 operations (put + delete + 1/32 of a receive) when it is loaded and consumed at the same time, so the usable rate is about **1,000 msg/s**; if the queue is loaded first, about 1,000 to 1,900 msg/s while draining. Section 7 works through it.
 - The storage account accepts about 20,000 requests per second across all its queues, including the puts on `queue02`.
-- `api_limit`: how many requests per second the greeting API accepts.
+- `api_limit`: how many requests per second API Procesor accepts.
 
 Example: with `C_pod = 213` and an API that accepts 1,000 req/s, `floor(1000 / 213) = 4`. A fifth replica would only produce errors and retries.
 
@@ -308,7 +308,7 @@ When KEDA scales down, Kubernetes sends `SIGTERM`. The consumer stops polling, f
 
 ## 7. Worked case: one million records, API limited to 1,000 req/s
 
-The scenario: a job produces **1,000,000 records** and puts each one in `queue01`. The worker listens from the start, so it begins processing while the queue is still being filled. The greeting API accepts **1,000 requests per second**.
+The scenario: a job produces **1,000,000 records** and puts each one in `queue01`. The worker listens from the start, so it begins processing while the queue is still being filled. API Procesor accepts **1,000 requests per second**.
 
 The goal is the shortest total time **without hitting any limit**. A hit limit does not just slow things down: it adds retries, waiting time and extra operations, so the total time becomes unpredictable and the job costs more processing than it needs.
 
@@ -316,14 +316,14 @@ The goal is the shortest total time **without hitting any limit**. A hit limit d
 
 | Limit | Value | Source |
 |---|---|---|
-| Greeting API | 1,000 req/s | Scenario |
+| API Procesor | 1,000 req/s | Scenario |
 | One queue | 2,000 messages/s (1 KiB) | Azure scalability targets |
 | Storage account | 20,000 requests/s | Azure scalability targets |
 | Message size | 64 KiB | Azure scalability targets |
 | Batch send | Not available: one message, one request | Azure Queue REST API |
 | Receive | Up to 32 messages per call | Azure Queue REST API |
 
-Azure answers with `503 Server Busy` or `500 Operation Timeout` when a queue goes over its target, and recommends avoiding sudden spikes. The greeting API presumably answers with `429 Too Many Requests` above its limit.
+Azure answers with `503 Server Busy` or `500 Operation Timeout` when a queue goes over its target, and recommends avoiding sudden spikes. API Procesor presumably answers with `429 Too Many Requests` above its limit.
 
 ### 7.2 The operation budget of `queue01`
 
@@ -386,7 +386,7 @@ Sizing concurrency for the average `W` exceeds the limit as soon as the API spee
 | Rate limit per pod (new) | **187.5 msg/s** | `750 / 4`. A token bucket accepts fractional rates |
 | `WORKER_BATCH_SIZE` | **32** | One receive per 32 messages with a full queue |
 | `WORKER_VISIBILITY_TIMEOUT` | **60s** | Well above `W_p99` plus the REST timeouts (2 s + 10 s) |
-| `quarkus.rest-client.greeting-api.connection-pool-size` | **160** or more | Set it explicitly to at least the concurrency, so no in-flight message waits for a free connection. The default is not sized for 128 parallel calls |
+| `quarkus.rest-client.api-procesor.connection-pool-size` | **160** or more | Set it explicitly to at least the concurrency, so no in-flight message waits for a free connection. The default is not sized for 128 parallel calls |
 | Pod resources | **1 CPU, 1 GiB** to start | 187.5 msg/s × about 1 ms of CPU ≈ 0.19 cores ([load-testing.md](load-testing.md#6-results-measured-on-this-proof-of-concept)). Confirm in a pod |
 
 Resulting totals: about 750 req/s to the API, about 1,573 operations/s on `queue01`, about 2,300 requests/s on the storage account. Every limit keeps a margin of 20% or more.

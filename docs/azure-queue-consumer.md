@@ -11,7 +11,7 @@ No queue consumer is "the best" in the abstract. This one is the best fit for th
 | Azure Storage Queue, official SDK, no Camel | Azure Storage Queue has no push mode, so the consumer must **poll**. |
 | Several replicas consume the same queue | Rely on Azure's **visibility timeout** for competing consumers, and accept **at-least-once** delivery. |
 | 2 CPUs and 1.5 GiB per pod | **Bound** the work in flight and never hold messages that cannot be processed yet. |
-| Work is I/O bound (one REST call plus one queue write) | Block on I/O in a **bounded pool of platform threads**, one message per thread. |
+| Work is I/O bound (one REST call, one Kafka send and one queue write) | Block on I/O in a **bounded pool of platform threads**, one message per thread. |
 | Runtime is **Java 21** | **No virtual threads**: on Java 21 they pin their carrier inside `synchronized` (see section 7). |
 | Logs must be correlated per message | Process each message **end to end on one thread**, so the logging MDC stays valid. |
 | Kubernetes stops pods at any time | **Graceful shutdown** that finishes in-flight work within a deadline. |
@@ -43,7 +43,7 @@ StartupEvent ──► queue01-poller (1 platform thread)    queue01-worker-N (f
 ```
 
 - **One poller** talks to Azure to fetch messages. A single fetcher keeps the number of receive calls low and makes permit accounting simple.
-- **One worker thread per message** runs the whole flow: use case, REST call, publish, delete. Workers come from a fixed pool of `worker.concurrency` platform threads. The semaphore never lets more messages in than the pool has threads, so the pool's queue stays empty and no message waits hidden in memory.
+- **One worker thread per message** runs the whole flow: use case, REST call, Kafka send, publish, delete. Workers come from a fixed pool of `worker.concurrency` platform threads. The semaphore never lets more messages in than the pool has threads, so the pool's queue stays empty and no message waits hidden in memory.
 - **A semaphore is the only concurrency control.** Its permits are the processing slots of the pod (`worker.concurrency`, default 16).
 
 ## 3. Code walkthrough
@@ -261,7 +261,7 @@ These are deliberate trade-offs or known gaps. Each one lists what would change 
 | **Polling cost** | Azure bills per operation. An idle pod makes about 43,200 receive calls per day with a 2 s backoff, multiplied by the number of replicas. | Exponential backoff on empty receives, for example from 1 s up to 30 s, reset on the first message. |
 | **Poison messages are deleted** | After `maxDeliveryAttempts` the payload survives only in an ERROR log line. | Move them to a `queue01-poison` queue in an envelope (payload, attempts, last error, timestamp) before deleting. |
 | **Fixed visibility timeout** | If processing takes longer than `visibilityTimeout`, the message reappears while it is still being processed, and another replica processes it in parallel. | Keep `visibilityTimeout` above the REST timeouts plus the publish time (now 60 s against 12 s of REST timeouts). For long work, extend the visibility with `updateMessage` while processing. |
-| **At-least-once, not exactly-once** | Duplicates are possible: a timeout as above, or a failed `delete` after a successful publish, which publishes the response to `queue02` twice. | Make downstream processing idempotent, for example by deduplicating on the original `messageId`. A queue cannot provide exactly-once on its own. |
+| **At-least-once, not exactly-once** | Duplicates are possible: a timeout as above, or a failed `delete` after a successful publish, which sends the Kafka record and publishes to `queue02` twice. | Make downstream processing idempotent, for example by deduplicating on the original `messageId`. A queue cannot provide exactly-once on its own. |
 | **No ordering** | Messages are processed in parallel and retries come back later. | Azure Storage Queue does not guarantee order anyway. If order matters, use Service Bus sessions or Kafka partitions. |
 | **Immediate retries** | A failed message is retried as soon as its visibility timeout expires. There is no growing delay between attempts. | On failure, call `updateMessage` with a visibility timeout that grows with `dequeueCount`. |
 | **One poller per queue** | A single receive call per cycle limits the throughput of one pod to roughly 32 messages per round trip. | Enough for this workload. For more throughput, scale replicas (for example with KEDA on queue length) before adding pollers. |

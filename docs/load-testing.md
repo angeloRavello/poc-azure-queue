@@ -2,7 +2,7 @@
 
 [Versión en español](load-testing.es.md)
 
-This guide fills `queue01` with thousands of messages at once and watches the worker drain them while the greeting API stub answers with a random delay of 200 to 800 ms. It builds on the local setup in [local-azurite.md](local-azurite.md).
+This guide fills `queue01` with thousands of messages at once and watches the worker drain them while the API Procesor stub answers with a random delay of 200 to 800 ms. It builds on the local setup in [local-azurite.md](local-azurite.md).
 
 **What a local test can and cannot tell you.** It shows how the worker behaves under a backlog: steady throughput, retries, health probes, a clean shutdown with work in flight. It cannot measure the worker's real ceiling, because Azurite and the WireMock stub saturate first (see [section 6](#6-results-measured-on-this-proof-of-concept)). For sizing numbers, run the same procedure against a real Azure Storage account, as [capacity-planning.md](capacity-planning.md#32-load-test-procedure) describes.
 
@@ -16,10 +16,10 @@ The `load` Quarkus profile is combined with `local`: `-Dquarkus.profile=local,lo
 
 | Setting | Value | Why |
 |---|---|---|
-| `quarkus.wiremock.devservices.files-mapping` | `src/test/resources/wiremock-load` | Same greeting stub, but each response waits a random time between 200 and 800 ms (`delayDistribution` of type `uniform`) |
+| `quarkus.wiremock.devservices.files-mapping` | `src/test/resources/wiremock-load` | Same API Procesor stub, but each response waits a random time between 200 and 800 ms (`delayDistribution` of type `uniform`) |
 | `quarkus.log.category."pe.aravello".level` | `INFO` | `DEBUG` logs every message twice; at load test rates that is noise |
 
-The stub mapping is `src/test/resources/wiremock-load/mappings/greeting.json`. Change `lower` and `upper` there to simulate a faster or slower API.
+The stub mapping is `src/test/resources/wiremock-load/mappings/api-procesor-create-process.json`. Change `lower` and `upper` there to simulate a faster or slower API.
 
 ## 3. Run the test
 

@@ -10,7 +10,7 @@ El método en una frase: **mide un pod, calcula su throughput con la ley de Litt
 
 ## 1. Por qué esta carga escala con la concurrencia y no con la CPU
 
-Cada mensaje pasa casi todo su tiempo **esperando**: la API REST de saludos, la publicación en `queue02` y la eliminación en `queue01`. El trabajo de CPU por mensaje (JSON, TLS, logging) es de unos pocos milisegundos.
+Cada mensaje pasa casi todo su tiempo **esperando**: API Procesor, la publicación en `queue02` y la eliminación en `queue01`. El trabajo de CPU por mensaje (JSON, TLS, logging) es de unos pocos milisegundos.
 
 Dos consecuencias determinan todo lo que sigue:
 
@@ -139,7 +139,7 @@ max_replicas = floor( min(queue_limit, api_limit) / C_pod )
 
 - `queue_limit`: los mensajes por segundo que puede mover una cola. El objetivo de Azure es 2,000 por segundo por cola, pero cuéntalo en **operaciones**: cada put, recepción y delete es una solicitud a la misma cola. En `queue01` cada mensaje cuesta unas 2 operaciones (put + delete + 1/32 de una recepción) cuando se carga y se consume al mismo tiempo, así que la tasa utilizable es de unos **1,000 msg/s**; si la cola se carga primero, entre 1,000 y 1,900 msg/s mientras se vacía. La sección 7 lo desarrolla.
 - La cuenta de almacenamiento acepta unas 20,000 solicitudes por segundo entre todas sus colas, incluidos los puts en `queue02`.
-- `api_limit`: cuántas solicitudes por segundo acepta la API de saludos.
+- `api_limit`: cuántas solicitudes por segundo acepta API Procesor.
 
 Ejemplo: con `C_pod = 213` y una API que acepta 1,000 req/s, `floor(1000 / 213) = 4`. Una quinta réplica solo produciría errores y reintentos.
 
@@ -308,7 +308,7 @@ Cuando KEDA reduce réplicas, Kubernetes envía `SIGTERM`. El consumidor deja de
 
 ## 7. Caso práctico: un millón de registros, API limitada a 1,000 req/s
 
-El escenario: un job produce **1,000,000 de registros** y pone cada uno en `queue01`. El worker escucha desde el inicio, así que empieza a procesar mientras la cola todavía se está llenando. La API de saludos acepta **1,000 solicitudes por segundo**.
+El escenario: un job produce **1,000,000 de registros** y pone cada uno en `queue01`. El worker escucha desde el inicio, así que empieza a procesar mientras la cola todavía se está llenando. API Procesor acepta **1,000 solicitudes por segundo**.
 
 El objetivo es el menor tiempo total **sin alcanzar ningún límite**. Alcanzar un límite no solo hace más lento el proceso: agrega reintentos, tiempos de espera y operaciones extra, así que el tiempo total se vuelve impredecible y el job consume más procesamiento del necesario.
 
@@ -316,14 +316,14 @@ El objetivo es el menor tiempo total **sin alcanzar ningún límite**. Alcanzar 
 
 | Límite | Valor | Fuente |
 |---|---|---|
-| API de saludos | 1,000 req/s | Escenario |
+| API Procesor | 1,000 req/s | Escenario |
 | Una cola | 2,000 mensajes/s (1 KiB) | Objetivos de escalabilidad de Azure |
 | Cuenta de almacenamiento | 20,000 solicitudes/s | Objetivos de escalabilidad de Azure |
 | Tamaño de mensaje | 64 KiB | Objetivos de escalabilidad de Azure |
 | Envío en lote | No existe: un mensaje, una solicitud | API REST de Azure Queue |
 | Recepción | Hasta 32 mensajes por llamada | API REST de Azure Queue |
 
-Azure responde con `503 Server Busy` o `500 Operation Timeout` cuando una cola supera su objetivo, y recomienda evitar picos repentinos. Es de suponer que la API de saludos responde con `429 Too Many Requests` por encima de su límite.
+Azure responde con `503 Server Busy` o `500 Operation Timeout` cuando una cola supera su objetivo, y recomienda evitar picos repentinos. Es de suponer que API Procesor responde con `429 Too Many Requests` por encima de su límite.
 
 ### 7.2 El presupuesto de operaciones de `queue01`
 
@@ -386,7 +386,7 @@ Dimensionar la concurrencia para el `W` promedio supera el límite apenas la API
 | Límite de tasa por pod (nuevo) | **187.5 msg/s** | `750 / 4`. Un token bucket acepta tasas fraccionarias |
 | `WORKER_BATCH_SIZE` | **32** | Una recepción cada 32 mensajes con la cola llena |
 | `WORKER_VISIBILITY_TIMEOUT` | **60s** | Muy por encima de `W_p99` más los timeouts de REST (2 s + 10 s) |
-| `quarkus.rest-client.greeting-api.connection-pool-size` | **160** o más | Defínelo explícitamente en al menos la concurrencia, para que ningún mensaje en curso espere una conexión libre. El valor por defecto no está pensado para 128 llamadas en paralelo |
+| `quarkus.rest-client.api-procesor.connection-pool-size` | **160** o más | Defínelo explícitamente en al menos la concurrencia, para que ningún mensaje en curso espere una conexión libre. El valor por defecto no está pensado para 128 llamadas en paralelo |
 | Recursos del pod | **1 CPU, 1 GiB** para empezar | 187.5 msg/s × cerca de 1 ms de CPU ≈ 0.19 cores ([load-testing.es.md](load-testing.es.md#6-resultados-medidos-en-esta-prueba-de-concepto)). Confírmalo en un pod |
 
 Totales resultantes: unas 750 req/s a la API, unas 1,573 operaciones/s en `queue01`, unas 2,300 solicitudes/s en la cuenta de almacenamiento. Cada límite conserva un margen del 20% o más.

@@ -2,7 +2,7 @@
 
 [English version](load-testing.md)
 
-Esta guía llena `queue01` con miles de mensajes de una sola vez y observa cómo el worker los procesa mientras el stub de la API de saludos responde con una demora aleatoria de 200 a 800 ms. Parte de la configuración local de [local-azurite.es.md](local-azurite.es.md).
+Esta guía llena `queue01` con miles de mensajes de una sola vez y observa cómo el worker los procesa mientras el stub de API Procesor responde con una demora aleatoria de 200 a 800 ms. Parte de la configuración local de [local-azurite.es.md](local-azurite.es.md).
 
 **Qué puede decirte una prueba local y qué no.** Muestra cómo se comporta el worker con una cola acumulada: throughput estable, reintentos, sondas de salud, un apagado ordenado con trabajo en curso. No puede medir el techo real del worker, porque Azurite y el stub de WireMock se saturan antes (consulta la [sección 6](#6-resultados-medidos-en-esta-prueba-de-concepto)). Para obtener números de dimensionamiento, ejecuta el mismo procedimiento contra una cuenta real de Azure Storage, como describe [capacity-planning.es.md](capacity-planning.es.md#32-procedimiento-de-la-prueba-de-carga).
 
@@ -16,10 +16,10 @@ El perfil de Quarkus `load` se combina con `local`: `-Dquarkus.profile=local,loa
 
 | Configuración | Valor | Por qué |
 |---|---|---|
-| `quarkus.wiremock.devservices.files-mapping` | `src/test/resources/wiremock-load` | El mismo stub de saludos, pero cada respuesta espera un tiempo aleatorio entre 200 y 800 ms (`delayDistribution` de tipo `uniform`) |
+| `quarkus.wiremock.devservices.files-mapping` | `src/test/resources/wiremock-load` | El mismo stub de API Procesor, pero cada respuesta espera un tiempo aleatorio entre 200 y 800 ms (`delayDistribution` de tipo `uniform`) |
 | `quarkus.log.category."pe.aravello".level` | `INFO` | `DEBUG` registra cada mensaje dos veces; al ritmo de una prueba de carga eso es ruido |
 
-El mapping del stub es `src/test/resources/wiremock-load/mappings/greeting.json`. Cambia ahí `lower` y `upper` para simular una API más rápida o más lenta.
+El mapping del stub es `src/test/resources/wiremock-load/mappings/api-procesor-create-process.json`. Cambia ahí `lower` y `upper` para simular una API más rápida o más lenta.
 
 ## 3. Ejecutar la prueba
 

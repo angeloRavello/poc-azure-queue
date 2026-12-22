@@ -1,0 +1,146 @@
+# El cliente de API Procesor: código generado, headers y token Bearer
+
+> Versión en inglés: [api-procesor-client.md](api-procesor-client.md)
+
+Por cada mensaje, el caso de uso llama a API Procesor (`POST`, token Bearer), envía el resultado a Kafka (por ahora un mock) y lo publica en `queue02`. Este documento explica cómo se genera el cliente REST, de dónde sale cada header, cómo todos los hilos worker comparten el token Bearer y cómo probar el flujo en local.
+
+## 1. Generación del cliente
+
+El cliente no se escribe a mano. Se genera durante el build a partir del contrato OpenAPI `src/main/resources/openapi/api-procesor-v1.yaml`:
+
+| Pieza               | Valor                                                                                                                                              |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dependencia         | `io.quarkiverse.openapi.generator:quarkus-openapi-generator` `2.17.0-lts`                                                                          |
+| Por qué esa versión | Es la línea LTS que acompaña al stream LTS de Quarkus 3.33. Las versiones 2.2x no LTS no tienen soporte a largo plazo, y la 3.x apunta a Quarkus 4 |
+| Disparador          | El goal `generate-code` de `quarkus-maven-plugin`, que se ejecuta con `mvn compile`                                                                |
+| Salida              | `target/generated-sources/open-api/pe/aravello/infrastructure/rest/apiprocesor/generated/`                                                         |
+| Tipos generados     | `api/ProcessesApi`, `api/auth/CompositeAuthenticationProvider`, `model/ProcessRequest`, `model/ProcessResponse`, `model/ErrorResponse`             |
+
+El contrato define `POST /api/v1/processes/{processId}?attempt=N`, un body `ProcessRequest` (`payload` obligatorio, `enqueuedAt`), una respuesta `ProcessResponse` (`processId`, `status` `PROCESSED` o `REJECTED`, `message`), los errores 400, 401, 429 y 500, el esquema de seguridad `bearerAuth` y tres parámetros de header: `X-Correlation-Id`, `X-Channel-Id` y `X-Request-Id` (uuid).
+
+La configuración de codegen en `application.yml`:
+
+```yaml
+quarkus:
+  openapi-generator:
+    codegen:
+      input-base-dir: src/main/resources/openapi
+      spec:
+        api_procesor_v1_yaml:
+          base-package: pe.aravello.infrastructure.rest.apiprocesor.generated
+          config-key: api-procesor
+```
+
+Para cambiar el cliente, edita el YAML y ejecuta `mvn compile` (funciona en cmd y Git Bash). Nunca edites el código generado. La clave del spec es el nombre de archivo saneado: `api-procesor-v1.yaml` se convierte en `api_procesor_v1_yaml`. Solo el adaptador `ApiProcesorRestAdapter` toca los tipos generados; la capa de aplicación ve únicamente `ProcessorGateway` y los records de dominio.
+
+## 2. De dónde sale cada header
+
+| Header             | Origen                                            | Valor                                                                     |
+| ------------------ | ------------------------------------------------- | ------------------------------------------------------------------------- |
+| `Authorization`    | `ApiProcesorCredentialsProvider`                  | `Bearer <token>` desde la caché compartida del token (sección 3)          |
+| `X-Correlation-Id` | El mensaje de entrada                             | Estable entre reintentos del mismo mensaje                                |
+| `X-Channel-Id`     | Propiedad `api-procesor.channel-id`               | El mismo valor en cada llamada                                            |
+| `X-Request-Id`     | Lógica en `ApiProcesorRestAdapter`                | Un UUID nuevo por llamada, así que cambia en cada reintento               |
+| `X-Source-System`  | Config `quarkus.rest-client.api-procesor.headers` | No está en el contrato; se agrega a cada solicitud solo con configuración |
+
+### Siempre el mismo header, desde una propiedad
+
+Hay dos formas, según si el header pertenece al contrato:
+
+```yaml
+api-procesor:
+  channel-id: ${API_PROCESOR_CHANNEL_ID}
+quarkus:
+  rest-client:
+    api-procesor:
+      headers:
+        X-Source-System: ${quarkus.application.name}
+```
+
+- `api-procesor.channel-id` alimenta `X-Channel-Id`, un header declarado en el contrato. El adaptador lo lee con `@ConfigMapping` y lo pasa en cada llamada.
+- `quarkus.rest-client.api-procesor.headers` agrega headers que el contrato no declara. No interviene código Java, así que sirve para valores fijos como el sistema de origen.
+
+### La lógica de `X-Request-Id`
+
+El adaptador crea `UUID.randomUUID()` en cada llamada. Cuando un mensaje se reintenta tras el visibility timeout, `X-Correlation-Id` se mantiene (identifica el mensaje) y `X-Request-Id` cambia (identifica el intento). Así los logs de API Procesor distinguen los intentos de un mismo mensaje.
+
+## 3. El token Bearer
+
+Muchos hilos worker llaman a API Procesor al mismo tiempo, y el token dura 5 minutos. Ningún hilo debe pedir su propio token al servidor de autenticación, y ninguno debe esperar uno mientras procesa un mensaje.
+
+```
+StartupEvent (@Priority(APPLICATION), antes de que arranque el consumidor)
+        │ obtiene el primer token
+        ▼
+ AccessTokenCache  ◄──────────── AccessTokenRefreshJob (@Scheduled, cada 15 s)
+ (un token por pod)              llama a refreshIfDue()
+        ▲
+        │ token(): lectura volatile
+ queue01-worker-0 ... queue01-worker-15
+```
+
+- **`AuthServerRestClient`** llama a `POST /oauth2/token` con el formulario `grant_type=client_credentials`, `client_id` y `client_secret`. La respuesta trae `access_token`, `token_type` y `expires_in`.
+- **`AccessTokenCache`** guarda un token por pod. En la ruta caliente, `token()` es una lectura volatile: sin lock y sin red.
+- **`AccessTokenRefreshJob`** obtiene el primer token en el `StartupEvent` con `@Priority(APPLICATION)`, así que corre antes de que arranque el consumidor de la cola (un fallo al arrancar no es fatal). Después, `@Scheduled(every = "15s", concurrentExecution = SKIP)` llama a `refreshIfDue()`.
+- **La renovación toca en `expiresAt - refresh-before-expiry`.** Con un token de 5 minutos y `60s`, es el minuto 4. El margen se limita a la mitad de la vida del token.
+- **Respaldo single-flight.** Si no hay un token utilizable (expirado), el hilo que llama obtiene uno de forma síncrona. Un `ReentrantLock` hace que todos los llamadores concurrentes compartan esa única llamada de autenticación.
+- **Si una renovación falla se conserva el token actual** hasta que expire.
+- **Falla rápido tras una obtención fallida.** Durante `auth-server.failure-backoff` (`5s`) después de que el servidor de autenticación falla, los llamadores sin token reciben un error de inmediato en lugar de hacer fila detrás del lock esperando un timeout de lectura cada uno. Con 16 workers y un timeout de 5 s, el último esperaría 80 s, más que el visibility timeout de 60 s.
+- **Un `401` descarta el token y reintenta una vez.** Si API Procesor rechaza el token antes de que expire (revocado, rotación de llaves), `ApiProcesorRestAdapter` llama a `invalidate(token)` y repite la llamada con un token nuevo en el mismo intento de entrega. `invalidate` descarta solo el token rechazado, así que cuando muchos hilos reciben un `401` a la vez, solo el primero provoca una nueva obtención. Un segundo `401` hace fallar el intento.
+- **`ApiProcesorCredentialsProvider`** extiende el `ConfigCredentialsProvider` de la extensión y es `@Dependent @Alternative @Priority(200)`. El proveedor por defecto es `@Alternative @Priority(100)`, así que el nuestro gana. Solo sobrescribe `getBearerToken` para el spec `api_procesor_v1_yaml` y el esquema `bearerAuth`, y delega todo lo demás a la configuración.
+- `AccessToken.toString()` nunca imprime el token.
+
+### Por qué un tick de 15 segundos y no `every = "4m"`
+
+En el camino feliz ambos renuevan en el minuto 4. Se diferencian tras una renovación fallida:
+
+| Minuto | `every = "4m"`                                             | Tick cada 15 s                    |
+| ------ | ---------------------------------------------------------- | --------------------------------- |
+| 0:00   | Token emitido (expira en 5:00)                             | Token emitido (expira en 5:00)    |
+| 4:00   | La renovación falla (servidor de autenticación caído)      | La renovación falla               |
+| 4:15   | Nada                                                       | Reintenta y funciona: token nuevo |
+| 5:00   | El token expira, la siguiente renovación es recién en 8:00 | Sin problema                      |
+
+Con un intervalo fijo de 4 minutos, un fallo deja al pod sin token hasta por 3 minutos. El tick corto reintenta en segundos y, cuando el token está vigente, cuesta una sola comparación. El token nunca agrega latencia al procesamiento de un mensaje.
+
+## 4. Stubs de WireMock
+
+Los stubs están en `src/test/resources/wiremock/mappings/`. El perfil de carga tiene copias en `wiremock-load/mappings/`, donde el stub de la API espera entre 200 y 800 ms.
+
+| Archivo                            | Comportamiento                                                                                                                                                   |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auth-token.json`                  | Acepta el client id `local-client` y el secret `local-secret`; devuelve un token `local-<random>` con `expires_in` 300                                           |
+| `auth-token-invalid-client.json`   | Respaldo con prioridad 10: `401 invalid_client`                                                                                                                  |
+| `api-procesor-create-process.json` | Exige el token Bearer, el query param `attempt`, los tres headers, `X-Source-System: poc-azure-queue` y `$.payload`; devuelve `processId` igual al id de la ruta |
+| `api-procesor-unauthorized.json`   | Respaldo con prioridad 10: `401`                                                                                                                                 |
+
+`application-local.yml` apunta tanto API Procesor como el servidor de autenticación a `http://localhost:8089`, con channel id `WORKER`.
+
+## 5. Salud
+
+El check de readiness `api-procesor-token` (`AccessTokenReadinessCheck`) está en `DOWN` mientras no haya un token utilizable, y reporta `expiresAt` como dato. Es solo de readiness: una caída del servidor de autenticación nunca debe reiniciar los pods, así que jamás alimenta el liveness.
+
+## 6. Límites conocidos
+
+| Límite                                                     | Efecto                                                                                                                                                 |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **`429` y `Retry-After` no se manejan**                    | Ya está pendiente, consulta [capacity-planning.es.md](capacity-planning.es.md)                                                                         |
+| **Cada pod obtiene su propio token**                       | N réplicas significan N solicitudes de token cada 4 minutos                                                                                            |
+| **Kafka es un mock**                                       | Solo registra logs. El adaptador real debe esperar la confirmación del broker antes de retornar, porque el mensaje de entrada se elimina justo después |
+
+## 7. Pruébalo en local
+
+Inicia Azurite y la aplicación como en [local-azurite.es.md](local-azurite.es.md) y, con `AZURE_STORAGE_CONNECTION_STRING` definida (funciona en cmd y Git Bash):
+
+```shell
+az storage message put -q queue01 --content "{\"name\":\"world\"}" --only-show-errors
+az storage message peek -q queue02 --only-show-errors --query "[].content" -o tsv
+```
+
+El log de la aplicación muestra la línea del mock de Kafka:
+
+```
+[mock] Kafka record sent to topic processed-records, key <correlationId>: {"processId":"<messageId>","status":"PROCESSED","message":"hello world"}
+```
+
+El comando `peek` imprime el mismo JSON desde `queue02`. Envía 20 mensajes a la vez y el registro de solicitudes de WireMock muestra una sola solicitud de token.
