@@ -1,5 +1,5 @@
 # Load test profile, combined with local: -Dquarkus.profile=local,load
-# The greeting stub answers after a random delay between 200 and 800 ms.
+# The API Procesor stub answers after a random delay between 200 and 800 ms.
 quarkus:
   wiremock:
     devservices:

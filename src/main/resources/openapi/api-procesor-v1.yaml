@@ -1,0 +1,130 @@
+openapi: 3.0.3
+info:
+  title: API Procesor
+  description: Processes one record received by the worker and returns the processing result.
+  version: 1.0.0
+servers:
+  - url: http://localhost:8089
+tags:
+  - name: Processes
+paths:
+  /api/v1/processes/{processId}:
+    post:
+      tags:
+        - Processes
+      operationId: createProcess
+      summary: Process one record
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: processId
+          in: path
+          required: true
+          description: Id of the record to process; the worker sends the inbound queue message id.
+          schema:
+            type: string
+        - name: attempt
+          in: query
+          required: true
+          description: Delivery attempt of the inbound message, starting at 1.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: X-Correlation-Id
+          in: header
+          required: true
+          description: Correlates logs across systems; stable across retries of the same record.
+          schema:
+            type: string
+        - name: X-Channel-Id
+          in: header
+          required: true
+          description: Channel the caller is registered with; constant per client.
+          schema:
+            type: string
+        - name: X-Request-Id
+          in: header
+          required: true
+          description: Unique id of this HTTP request; differs on every retry.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProcessRequest'
+      responses:
+        '200':
+          description: Record processed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProcessResponse'
+        '400':
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing, invalid or expired bearer token.
+        '429':
+          description: Rate limit exceeded; retry after the time in the Retry-After header.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying.
+              schema:
+                type: integer
+        '500':
+          description: Unexpected error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ProcessRequest:
+      type: object
+      required:
+        - payload
+      properties:
+        payload:
+          type: string
+          description: Raw body of the inbound queue message.
+        enqueuedAt:
+          type: string
+          format: date-time
+          description: When the inbound message was enqueued, if known.
+    ProcessResponse:
+      type: object
+      required:
+        - processId
+        - status
+      properties:
+        processId:
+          type: string
+        status:
+          type: string
+          enum:
+            - PROCESSED
+            - REJECTED
+        message:
+          type: string
+    ErrorResponse:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string

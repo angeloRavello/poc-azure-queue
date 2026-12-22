@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPath": "/oauth2/token",
+    "headers": {
+      "Content-Type": { "contains": "application/x-www-form-urlencoded" }
+    },
+    "formParameters": {
+      "grant_type": { "equalTo": "client_credentials" },
+      "client_id": { "equalTo": "local-client" },
+      "client_secret": { "equalTo": "local-secret" }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": {
+      "access_token": "local-{{randomValue length=24 type='ALPHANUMERIC'}}",
+      "token_type": "Bearer",
+      "expires_in": 300
+    },
+    "transformers": ["response-template"]
+  }
+}

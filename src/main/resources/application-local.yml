@@ -5,7 +5,9 @@ quarkus:
       port: 8089
       files-mapping: src/test/resources/wiremock
   rest-client:
-    greeting-api:
+    api-procesor:
+      url: http://localhost:8089
+    auth-server:
       url: http://localhost:8089
   log:
     category:
@@ -21,3 +23,11 @@ azure:
       queue02:
         name: queue02
         connection-string: UseDevelopmentStorage=true
+
+api-procesor:
+  channel-id: WORKER
+
+# Accepted by the WireMock stub in src/test/resources/wiremock/mappings/auth-token.json
+auth-server:
+  client-id: local-client
+  client-secret: local-secret

@@ -18,11 +18,44 @@ quarkus:
   management:
     enabled: true
     port: ${MANAGEMENT_PORT:9000}
+  # Java client generated at build time from src/main/resources/openapi/api-procesor-v1.yaml
+  # into target/generated-sources/open-api-yaml. Spec keys use the sanitized file name.
+  openapi-generator:
+    codegen:
+      input-base-dir: src/main/resources/openapi
+      spec:
+        api_procesor_v1_yaml:
+          base-package: pe.aravello.infrastructure.rest.apiprocesor.generated
+          config-key: api-procesor
   rest-client:
-    greeting-api:
-      url: ${GREETING_API_URL}
+    api-procesor:
+      url: ${API_PROCESOR_URL}
       connect-timeout: 2000
       read-timeout: 10000
+      # Every worker thread calls the API at the same time: one pooled connection each.
+      connection-pool-size: ${WORKER_CONCURRENCY:16}
+      # Headers added to every request by configuration alone, outside the generated contract.
+      headers:
+        X-Source-System: ${quarkus.application.name}
+    auth-server:
+      url: ${AUTH_SERVER_URL}
+      connect-timeout: 2000
+      read-timeout: 5000
+
+# Required on every API Procesor call (X-Channel-Id header).
+api-procesor:
+  channel-id: ${API_PROCESOR_CHANNEL_ID}
+
+# OAuth 2.0 client credentials. One token per pod, shared by every worker thread and refreshed
+# in the background refresh-before-expiry ahead of its expiry (every 4 min for a 5-min token).
+auth-server:
+  client-id: ${AUTH_CLIENT_ID}
+  client-secret: ${AUTH_CLIENT_SECRET}
+  refresh-before-expiry: ${AUTH_REFRESH_BEFORE_EXPIRY:60s}
+  refresh-check-interval: ${AUTH_REFRESH_CHECK_INTERVAL:15s}
+
+kafka-producer:
+  topic: ${KAFKA_TOPIC:processed-records}
 
 azure:
   storage:

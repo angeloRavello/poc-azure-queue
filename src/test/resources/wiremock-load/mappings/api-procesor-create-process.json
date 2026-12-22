@@ -1,0 +1,52 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPathPattern": "/api/v1/processes/[^/]+",
+    "queryParameters": {
+      "attempt": {
+        "matches": "[1-9][0-9]*"
+      }
+    },
+    "headers": {
+      "Authorization": {
+        "matches": "Bearer local-[A-Za-z0-9]+"
+      },
+      "X-Correlation-Id": {
+        "matches": ".+"
+      },
+      "X-Channel-Id": {
+        "equalTo": "WORKER"
+      },
+      "X-Request-Id": {
+        "matches": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+      },
+      "X-Source-System": {
+        "equalTo": "poc-azure-queue"
+      }
+    },
+    "bodyPatterns": [
+      {
+        "matchesJsonPath": "$.payload"
+      }
+    ]
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "processId": "{{request.path.[3]}}",
+      "status": "PROCESSED",
+      "message": "hello world"
+    },
+    "transformers": [
+      "response-template"
+    ],
+    "delayDistribution": {
+      "type": "uniform",
+      "lower": 200,
+      "upper": 800
+    }
+  }
+}

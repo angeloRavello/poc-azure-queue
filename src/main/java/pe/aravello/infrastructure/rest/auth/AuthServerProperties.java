@@ -1,0 +1,32 @@
+package pe.aravello.infrastructure.rest.auth;
+
+import io.smallrye.config.ConfigMapping;
+import io.smallrye.config.WithDefault;
+
+import java.time.Duration;
+
+/**
+ * Client credentials for the auth server and the token refresh policy ({@code auth-server.*}).
+ * The auth server URL and timeouts live in {@code quarkus.rest-client.auth-server}.
+ */
+@ConfigMapping(prefix = "auth-server")
+public interface AuthServerProperties {
+
+    String clientId();
+
+    String clientSecret();
+
+    /**
+     * How long before expiry the token is replaced. With a 5-minute token and the default of
+     * 1 minute, a new token is fetched every 4 minutes.
+     */
+    @WithDefault("60s")
+    Duration refreshBeforeExpiry();
+
+    /**
+     * How often the scheduler checks whether the token is due. It bounds both the delay of a
+     * scheduled refresh and the wait before retrying a failed one.
+     */
+    @WithDefault("15s")
+    Duration refreshCheckInterval();
+}
