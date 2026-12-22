@@ -13,6 +13,7 @@ import pe.aravello.domain.model.ProcessingResult;
 import pe.aravello.infrastructure.rest.apiprocesor.generated.api.ProcessesApi;
 import pe.aravello.infrastructure.rest.apiprocesor.generated.model.ProcessRequest;
 import pe.aravello.infrastructure.rest.apiprocesor.generated.model.ProcessResponse;
+import pe.aravello.infrastructure.rest.auth.AccessTokenCache;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -27,6 +28,8 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -41,13 +44,16 @@ class ApiProcesorRestAdapterTest {
     ProcessesApi api;
     @Mock
     ApiProcesorProperties properties;
+    @Mock
+    AccessTokenCache tokenCache;
 
     private ApiProcesorRestAdapter adapter;
 
     @BeforeEach
     void setUp() {
         lenient().when(properties.channelId()).thenReturn("WORKER");
-        adapter = new ApiProcesorRestAdapter(api, properties, () -> REQUEST_ID);
+        lenient().when(tokenCache.token()).thenReturn("t1", "t2");
+        adapter = new ApiProcesorRestAdapter(api, properties, tokenCache, () -> REQUEST_ID);
     }
 
     @Test
@@ -96,7 +102,7 @@ class ApiProcesorRestAdapterTest {
 
     @Test
     void generatesANewRequestIdPerCall() {
-        ApiProcesorRestAdapter defaultAdapter = new ApiProcesorRestAdapter(api, properties);
+        ApiProcesorRestAdapter defaultAdapter = new ApiProcesorRestAdapter(api, properties, tokenCache);
         ArgumentCaptor<UUID> ids = ArgumentCaptor.forClass(UUID.class);
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), ids.capture(), any()))
                 .thenReturn(response(ProcessResponse.StatusEnum.PROCESSED));
@@ -105,6 +111,52 @@ class ApiProcesorRestAdapterTest {
         defaultAdapter.process(CONTEXT);
 
         assertEquals(2, ids.getAllValues().stream().distinct().count());
+    }
+
+    @Test
+    void unauthorizedDropsTheTokenAndRetriesOnce() {
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
+                .thenThrow(new WebApplicationException(401))
+                .thenReturn(response(ProcessResponse.StatusEnum.PROCESSED));
+
+        ProcessingResult result = adapter.process(CONTEXT);
+
+        assertEquals("PROCESSED", result.status());
+        verify(tokenCache).invalidate("t1");
+        verify(api, times(2)).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void secondUnauthorizedFailsTheAttempt() {
+        WebApplicationException unauthorized = new WebApplicationException(401);
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenThrow(unauthorized);
+
+        MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
+
+        assertSame(unauthorized, e.getCause());
+        verify(tokenCache).invalidate("t1");
+        verify(tokenCache).invalidate("t2");
+        verify(api, times(2)).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void otherHttpErrorsAreNotRetried() {
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
+                .thenThrow(new WebApplicationException(503));
+
+        assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
+
+        verify(api, times(1)).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
+        verify(tokenCache, never()).invalidate(anyString());
+    }
+
+    @Test
+    void missingTokenFailsTheAttemptWithoutCallingTheApi() {
+        when(tokenCache.token()).thenThrow(new IllegalStateException("auth down"));
+
+        assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
+
+        verify(api, never()).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
     }
 
     private static ProcessResponse response(ProcessResponse.StatusEnum status) {

@@ -16,9 +16,13 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>{@link AccessTokenRefreshJob} keeps it fresh in the background, so {@link #token()} is a
  * volatile read on the hot path and never waits for the auth server. Only when no usable token
- * exists (the auth server was down for longer than the refresh margin) does a caller fetch one
- * synchronously; the lock makes the other callers wait for that single request instead of each
- * sending its own.
+ * exists (the auth server was down for longer than the refresh margin, or the API rejected the
+ * token) does a caller fetch one synchronously; the lock makes the other callers wait for that
+ * single request instead of each sending its own.
+ *
+ * <p>After a failed fetch, callers fail fast for {@code auth-server.failure-backoff} instead of
+ * queuing behind the lock for one timeout each: with 16 workers and a 5 s read timeout the last
+ * one would otherwise wait 80 s, past the visibility timeout.
  */
 @JBossLog
 @ApplicationScoped
@@ -30,6 +34,9 @@ public class AccessTokenCache {
     private final ReentrantLock refreshLock = new ReentrantLock();
 
     private volatile AccessToken current;
+    // Written and read under refreshLock only.
+    private RuntimeException lastFailure;
+    private Instant lastFailureAt;
 
     // Hand-written constructor: Lombok does not copy @RestClient to generated constructors.
     @Inject
@@ -46,7 +53,8 @@ public class AccessTokenCache {
     /**
      * Returns a usable token, fetching one only if none is cached or the cached one expired.
      *
-     * @throws RuntimeException if a token is needed and the auth server call fails
+     * @throws RuntimeException if a token is needed and the auth server call fails, or failed
+     *                          less than {@code failure-backoff} ago
      */
     public String token() {
         AccessToken token = current;
@@ -65,6 +73,28 @@ public class AccessTokenCache {
         AccessToken token = current;
         if (token == null || token.isDueAt(clock.instant())) {
             refresh(true);
+        }
+    }
+
+    /**
+     * Drops the given token after the API rejected it (HTTP 401), so the next {@link #token()}
+     * fetches a new one. Only the token that was rejected is dropped: when many threads get a
+     * 401 at once, the first one triggers a refresh and the rest leave the new token alone.
+     *
+     * @return whether the cached token was dropped
+     */
+    public boolean invalidate(String rejectedToken) {
+        refreshLock.lock();
+        try {
+            AccessToken token = current;
+            if (token != null && token.value().equals(rejectedToken)) {
+                current = null;
+                log.warn("Access token rejected by the API, dropped before its expiry");
+                return true;
+            }
+            return false;
+        } finally {
+            refreshLock.unlock();
         }
     }
 
@@ -93,10 +123,22 @@ public class AccessTokenCache {
             if (fresh) {
                 return token;
             }
-            AccessToken fetched = fetch();
-            current = fetched;
-            log.debugf("Access token refreshed: %s", fetched);
-            return fetched;
+            if (lastFailureAt != null && now.isBefore(lastFailureAt.plus(properties.failureBackoff()))) {
+                throw new IllegalStateException("Auth server call failed at " + lastFailureAt
+                        + "; not retrying before " + lastFailureAt.plus(properties.failureBackoff()), lastFailure);
+            }
+            try {
+                AccessToken fetched = fetch();
+                current = fetched;
+                lastFailure = null;
+                lastFailureAt = null;
+                log.debugf("Access token refreshed: %s", fetched);
+                return fetched;
+            } catch (RuntimeException e) {
+                lastFailure = e;
+                lastFailureAt = clock.instant();
+                throw e;
+            }
         } finally {
             refreshLock.unlock();
         }

@@ -24,9 +24,18 @@ public interface AuthServerProperties {
     Duration refreshBeforeExpiry();
 
     /**
+     * After a failed token request, how long callers on the request path fail fast instead of
+     * calling the auth server again. Keep it well below the visibility timeout.
+     */
+    @WithDefault("5s")
+    Duration failureBackoff();
+
+    /**
      * How often the scheduler checks whether the token is due. It bounds both the delay of a
      * scheduled refresh and the wait before retrying a failed one.
      */
     @WithDefault("15s")
     Duration refreshCheckInterval();
+    // Read by the @Scheduled expression in AccessTokenRefreshJob; declared here so it is
+    // validated and documented with the rest of auth-server.*.
 }

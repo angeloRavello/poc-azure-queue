@@ -14,6 +14,9 @@ import pe.aravello.domain.model.ProcessingResult;
  * Processes one inbound message: the processing service first, then the event, then the
  * outbound queue. Any step that throws stops the flow, so the inbound message is retried and
  * the steps before it run again: every downstream consumer must be idempotent.
+ *
+ * <p>Every status the service returns, {@code REJECTED} included, is a business outcome and is
+ * forwarded like any other; only technical failures (exceptions) trigger a retry.
  */
 @JBossLog
 @ApplicationScoped

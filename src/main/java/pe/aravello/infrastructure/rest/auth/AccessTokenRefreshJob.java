@@ -34,8 +34,8 @@ public class AccessTokenRefreshJob {
     }
 
     @Scheduled(identity = "access-token-refresh",
-            every = "${auth-server.refresh-check-interval:15s}",
-            delayed = "${auth-server.refresh-check-interval:15s}",
+            every = "${auth-server.refresh-check-interval}",
+            delayed = "${auth-server.refresh-check-interval}",
             concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void refresh() {
         try {

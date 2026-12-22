@@ -48,6 +48,18 @@ class ProcessMessageServiceTest {
     }
 
     @Test
+    void rejectedIsABusinessOutcomeAndIsForwarded() {
+        ProcessingResult rejected = new ProcessingResult("m-1", "REJECTED", "invalid payload");
+        when(processorGateway.process(CONTEXT)).thenReturn(rejected);
+
+        service.process(CONTEXT);
+
+        InOrder order = inOrder(eventPublisher, messagePublisher);
+        order.verify(eventPublisher).publish(CONTEXT, rejected);
+        order.verify(messagePublisher).publish(CONTEXT, rejected);
+    }
+
+    @Test
     void processorFailurePublishesNothing() {
         when(processorGateway.process(CONTEXT)).thenThrow(new MessageProcessingException("down", null));
 

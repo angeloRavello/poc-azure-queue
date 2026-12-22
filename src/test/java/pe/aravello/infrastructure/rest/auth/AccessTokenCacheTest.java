@@ -51,6 +51,7 @@ class AccessTokenCacheTest {
         lenient().when(properties.clientId()).thenReturn("client");
         lenient().when(properties.clientSecret()).thenReturn("secret");
         lenient().when(properties.refreshBeforeExpiry()).thenReturn(Duration.ofSeconds(60));
+        lenient().when(properties.failureBackoff()).thenReturn(Duration.ofSeconds(5));
         cache = new AccessTokenCache(authServer, properties, clock);
     }
 
@@ -183,6 +184,61 @@ class AccessTokenCacheTest {
             pool.shutdownNow();
         }
         verify(authServer, times(1)).requestToken(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void afterAFailureCallersFailFastUntilTheBackoffEnds() {
+        when(authServer.requestToken(anyString(), anyString(), anyString()))
+                .thenThrow(new RuntimeException("auth down"))
+                .thenReturn(new TokenResponse("t1", "Bearer", 300));
+
+        assertThrows(RuntimeException.class, cache::token);
+        clock.advance(Duration.ofSeconds(4));
+        IllegalStateException fastFailure = assertThrows(IllegalStateException.class, cache::token);
+        assertEquals("auth down", fastFailure.getCause().getMessage());
+        verify(authServer, times(1)).requestToken(anyString(), anyString(), anyString());
+
+        clock.advance(Duration.ofSeconds(1));
+        assertEquals("t1", cache.token());
+        verify(authServer, times(2)).requestToken(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void successClearsTheBackoff() {
+        when(authServer.requestToken(anyString(), anyString(), anyString()))
+                .thenThrow(new RuntimeException("auth down"))
+                .thenReturn(new TokenResponse("t1", "Bearer", 300))
+                .thenThrow(new RuntimeException("auth down again"))
+                .thenReturn(new TokenResponse("t2", "Bearer", 300));
+        assertThrows(RuntimeException.class, cache::token);
+        clock.advance(Duration.ofSeconds(5));
+        assertEquals("t1", cache.token());
+
+        cache.invalidate("t1");
+        assertThrows(RuntimeException.class, cache::token);
+        clock.advance(Duration.ofSeconds(5));
+
+        assertEquals("t2", cache.token());
+    }
+
+    @Test
+    void invalidateDropsOnlyTheRejectedToken() {
+        givenTokens("t1", "t2");
+        cache.refreshIfDue();
+
+        assertTrue(cache.invalidate("t1"));
+        assertFalse(cache.hasUsableToken());
+        assertEquals("t2", cache.token());
+
+        // A late 401 for the old token must not drop the new one.
+        assertFalse(cache.invalidate("t1"));
+        assertEquals("t2", cache.token());
+        verify(authServer, times(2)).requestToken(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void invalidateWithoutATokenDoesNothing() {
+        assertFalse(cache.invalidate("t1"));
     }
 
     @Test
