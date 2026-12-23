@@ -26,7 +26,13 @@
     },
     "bodyPatterns": [
       {
-        "matchesJsonPath": "$.payload"
+        "matchesJsonPath": "$.customerId"
+      },
+      {
+        "matchesJsonPath": "$.documentNumber"
+      },
+      {
+        "matchesJsonPath": "$.cardNumber"
       }
     ]
   },

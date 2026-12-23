@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.jbosslog.JBossLog;
 import pe.aravello.application.port.in.ProcessMessageUseCase;
 import pe.aravello.domain.model.MessageContext;
+import pe.aravello.domain.model.ProcessingOutcome;
 import pe.aravello.infrastructure.logging.MessageLogContext;
 
 import java.time.OffsetDateTime;
@@ -24,11 +25,12 @@ import java.util.UUID;
  * Feeds the processing flow over HTTP instead of from queue01, in the {@code mock-queue} profile.
  * The request body is the message content, exactly what would be put in queue01. The message
  * goes through the same {@link ProcessMessageUseCase} as a queued one, synchronously on the
- * request thread, and the response is what would have been published to queue02.
+ * request thread, and the response is its {@link ProcessingOutcome}: the Kafka event, or why it
+ * was diverted to queue02.
  *
- * <p>Unlike the real consumer there is no concurrency cap and no redelivery: a failure is
- * returned to the caller, who decides whether to send the message again (with a higher
- * {@code attempt}).
+ * <p>Unlike the real consumer there is no concurrency cap and no redelivery: a failure that the
+ * queue would redeliver is returned as 500, and the caller decides whether to send the message
+ * again with a higher {@code attempt}.
  */
 @JBossLog
 @Path("/mock-queue/queue01/messages")
@@ -40,7 +42,6 @@ public class MockQueueResource {
     public static final String CORRELATION_ID = "X-Correlation-Id";
 
     private final ProcessMessageUseCase useCase;
-    private final MockQueueMessagePublisher publisher;
 
     @POST
     @Consumes(MediaType.WILDCARD)
@@ -63,10 +64,8 @@ public class MockQueueResource {
         try (var ignored = MessageLogContext.open(context)) {
             try {
                 log.infof("[mock] Message received on queue01 (attempt %d)", attempt);
-                useCase.process(context);
-                String published = publisher.take(id)
-                        .orElseThrow(() -> new IllegalStateException("The flow finished without publishing to queue02"));
-                return Response.ok(published).header(MESSAGE_ID, id).header(CORRELATION_ID, correlation).build();
+                ProcessingOutcome outcome = useCase.process(context);
+                return Response.ok(outcome).header(MESSAGE_ID, id).header(CORRELATION_ID, correlation).build();
             } catch (RuntimeException e) {
                 // Inside the MDC scope, so the error log keeps messageId and correlationId.
                 log.errorf(e, "[mock] Message processing failed; a real queue would redeliver it");

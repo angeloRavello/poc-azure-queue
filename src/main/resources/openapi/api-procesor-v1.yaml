@@ -94,11 +94,19 @@ components:
     ProcessRequest:
       type: object
       required:
-        - payload
+        - customerId
+        - documentNumber
+        - cardNumber
       properties:
-        payload:
+        customerId:
           type: string
-          description: Raw body of the inbound queue message.
+          description: Customer identifier.
+        documentNumber:
+          type: string
+          description: Identity document number.
+        cardNumber:
+          type: string
+          description: Payment card number.
         enqueuedAt:
           type: string
           format: date-time

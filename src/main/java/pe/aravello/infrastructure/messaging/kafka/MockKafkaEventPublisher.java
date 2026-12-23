@@ -5,7 +5,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.jbosslog.JBossLog;
 import pe.aravello.application.port.out.EventPublisher;
 import pe.aravello.domain.model.MessageContext;
-import pe.aravello.domain.model.ProcessingResult;
+import pe.aravello.domain.model.ProcessedRecordEvent;
 import pe.aravello.infrastructure.messaging.OutboundPayloadSerializer;
 
 /**
@@ -27,9 +27,9 @@ public class MockKafkaEventPublisher implements EventPublisher {
     private final OutboundPayloadSerializer serializer;
 
     @Override
-    public void publish(MessageContext source, ProcessingResult result) {
+    public void publish(MessageContext source, ProcessedRecordEvent event) {
         String key = source.correlationId();
-        String value = serializer.toJson(result);
+        String value = serializer.toJson(event);
         log.infof("[mock] Kafka record sent to topic %s, key %s: %s", properties.topic(), key, value);
     }
 }

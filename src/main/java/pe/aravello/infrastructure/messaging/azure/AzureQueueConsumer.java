@@ -154,7 +154,7 @@ public class AzureQueueConsumer {
             MessageContext context = toContext(message);
             // The MDC must wrap the catch below: try-with-resources closes before its own catch runs.
             try (var ignored = MessageLogContext.open(context)) {
-                processOrDiscard(message, context);
+                process(message, context);
             }
         } catch (RuntimeException e) {
             log.errorf(e, "Cannot read message %s; it will be redelivered", message.getMessageId());
@@ -163,13 +163,9 @@ public class AzureQueueConsumer {
         }
     }
 
-    private void processOrDiscard(QueueMessageItem message, MessageContext context) {
+    private void process(QueueMessageItem message, MessageContext context) {
         try {
-            if (context.attempt() > config.maxDeliveryAttempts()) {
-                log.errorf("Discarding poison message after %d attempts, payload=%s", context.attempt() - 1, context.payload());
-                delete(message);
-                return;
-            }
+            // Returning normally means processed or diverted to queue02: either way it is done.
             processMessageUseCase.process(context);
             delete(message);
         } catch (RuntimeException e) {

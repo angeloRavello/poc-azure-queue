@@ -32,3 +32,7 @@ auth-server:
   client-id: local-client
   client-secret: local-secret
   scope: api-procesor.process
+
+# Development-only key, public on purpose: never use it outside local runs.
+encryption:
+  key: bG9jYWwtZGV2LWtleS1ub3QtYS1zZWNyZXQtMDAwMDA=

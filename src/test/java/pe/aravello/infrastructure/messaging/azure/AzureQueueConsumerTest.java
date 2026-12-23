@@ -68,7 +68,6 @@ class AzureQueueConsumerTest {
     void setUp() {
         lenient().when(queueClient.name()).thenReturn("queue01");
         lenient().when(config.visibilityTimeout()).thenReturn(VISIBILITY_TIMEOUT);
-        lenient().when(config.maxDeliveryAttempts()).thenReturn(5);
         configure(4, 16, Duration.ofMillis(10), Duration.ofSeconds(5));
         consumer = new AzureQueueConsumer(queueClient, useCase, config);
     }
@@ -180,19 +179,9 @@ class AzureQueueConsumerTest {
     }
 
     @Test
-    void discardsPoisonMessageWithoutProcessingIt() {
-        QueueMessageItem poison = message("id-1", 6, "poison");
-        stubReceive(List.of(poison));
-
-        consumer.onStart(null);
-
-        verify(queueClient, timeout(WAIT_MS)).delete(poison);
-        verify(useCase, never()).process(any());
-    }
-
-    @Test
-    void processesMessageOnLastAllowedAttempt() {
-        QueueMessageItem message = message("id-1", 5, "last chance");
+    void delegatesEveryDeliveryToTheUseCaseWhateverItsCount() {
+        // The retry limit is the use case's policy; the consumer only transports.
+        QueueMessageItem message = message("id-1", 6, "sixth delivery");
         stubReceive(List.of(message));
 
         consumer.onStart(null);
@@ -230,7 +219,10 @@ class AzureQueueConsumerTest {
         QueueMessageItem slow = message("id-1", 1, "slow");
         stubReceive(List.of(slow));
         CountDownLatch release = new CountDownLatch(1);
-        doAnswer(invocation -> release.await(WAIT_MS, TimeUnit.MILLISECONDS)).when(useCase).process(any());
+        doAnswer(invocation -> {
+            release.await(WAIT_MS, TimeUnit.MILLISECONDS);
+            return null;
+        }).when(useCase).process(any());
 
         consumer.onStart(null);
 

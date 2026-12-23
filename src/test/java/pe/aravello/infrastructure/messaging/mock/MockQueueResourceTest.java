@@ -1,6 +1,5 @@
 package pe.aravello.infrastructure.messaging.mock;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.MDC;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,9 +10,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import pe.aravello.application.port.in.ProcessMessageUseCase;
 import pe.aravello.domain.model.MessageContext;
-import pe.aravello.domain.model.ProcessingResult;
+import pe.aravello.domain.model.ProcessedRecordEvent;
+import pe.aravello.domain.model.ProcessingOutcome;
 import pe.aravello.infrastructure.logging.MessageLogContext;
-import pe.aravello.infrastructure.messaging.OutboundPayloadSerializer;
 import pe.aravello.infrastructure.messaging.mock.MockQueueResource.MockQueueError;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -21,47 +20,38 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class MockQueueResourceTest {
 
-    private static final String PAYLOAD = "{\"name\":\"world\"}";
+    private static final String ROW = "CUST-1|12345678|4111111111111111";
+    private static final ProcessingOutcome PROCESSED = ProcessingOutcome.processed(
+            new ProcessedRecordEvent("m-1", "PROCESSED", "hello world", "CUST-1", "v1:doc", "v1:card", null));
 
     @Mock
     ProcessMessageUseCase useCase;
 
-    private MockQueueMessagePublisher publisher;
     private MockQueueResource resource;
 
     @BeforeEach
     void setUp() {
-        publisher = new MockQueueMessagePublisher(new OutboundPayloadSerializer(new ObjectMapper()));
-        resource = new MockQueueResource(useCase, publisher);
-    }
-
-    /** Makes the mocked use case behave like the real one: it ends by publishing to queue02. */
-    private void useCasePublishes() {
-        doAnswer(invocation -> {
-            MessageContext context = invocation.getArgument(0);
-            publisher.publish(context, new ProcessingResult(context.messageId(), "PROCESSED", "hello world"));
-            return null;
-        }).when(useCase).process(any());
+        resource = new MockQueueResource(useCase);
     }
 
     @Test
-    void returnsWhatWouldBePublishedToQueue02() {
-        useCasePublishes();
+    void returnsTheOutcomeOfTheFlow() {
+        when(useCase.process(any())).thenReturn(PROCESSED);
 
-        Response response = resource.send(PAYLOAD, "m-1", "c-1", 3);
+        Response response = resource.send(ROW, "m-1", "c-1", 3);
 
         assertEquals(200, response.getStatus());
-        assertEquals("{\"processId\":\"m-1\",\"status\":\"PROCESSED\",\"message\":\"hello world\"}", response.getEntity());
+        assertSame(PROCESSED, response.getEntity());
         assertEquals("m-1", response.getHeaderString(MockQueueResource.MESSAGE_ID));
         assertEquals("c-1", response.getHeaderString(MockQueueResource.CORRELATION_ID));
         ArgumentCaptor<MessageContext> context = ArgumentCaptor.forClass(MessageContext.class);
@@ -69,15 +59,26 @@ class MockQueueResourceTest {
         assertEquals("m-1", context.getValue().messageId());
         assertEquals("c-1", context.getValue().correlationId());
         assertEquals(3, context.getValue().attempt());
-        assertEquals(PAYLOAD, context.getValue().payload());
+        assertEquals(ROW, context.getValue().payload());
         assertNotNull(context.getValue().enqueuedAt());
     }
 
     @Test
-    void withoutHeadersGeneratesTheIdAndUsesItAsCorrelationId() {
-        useCasePublishes();
+    void aDivertedMessageIsAnOutcomeToo() {
+        ProcessingOutcome diverted = ProcessingOutcome.diverted("invalid message: expected at least 3 fields");
+        when(useCase.process(any())).thenReturn(diverted);
 
-        Response response = resource.send(PAYLOAD, null, " ", 1);
+        Response response = resource.send("bad row", "m-1", null, 1);
+
+        assertEquals(200, response.getStatus());
+        assertSame(diverted, response.getEntity());
+    }
+
+    @Test
+    void withoutHeadersGeneratesTheIdAndUsesItAsCorrelationId() {
+        when(useCase.process(any())).thenReturn(PROCESSED);
+
+        Response response = resource.send(ROW, null, " ", 1);
 
         String id = response.getHeaderString(MockQueueResource.MESSAGE_ID);
         assertNotNull(id);
@@ -87,14 +88,12 @@ class MockQueueResourceTest {
     @Test
     void bindsTheMessageToTheLogContextWhileProcessing() {
         AtomicReference<Object> correlation = new AtomicReference<>();
-        doAnswer(invocation -> {
+        when(useCase.process(any())).thenAnswer(invocation -> {
             correlation.set(MDC.get(MessageLogContext.CORRELATION_ID));
-            MessageContext context = invocation.getArgument(0);
-            publisher.publish(context, new ProcessingResult(context.messageId(), "PROCESSED", null));
-            return null;
-        }).when(useCase).process(any());
+            return PROCESSED;
+        });
 
-        resource.send(PAYLOAD, "m-1", "c-1", 1);
+        resource.send(ROW, "m-1", "c-1", 1);
 
         assertEquals("c-1", correlation.get());
         assertNull(MDC.get(MessageLogContext.CORRELATION_ID));
@@ -110,36 +109,21 @@ class MockQueueResourceTest {
 
     @Test
     void rejectsAnAttemptBelowOne() {
-        Response response = resource.send(PAYLOAD, "m-1", null, 0);
+        Response response = resource.send(ROW, "m-1", null, 0);
 
         assertEquals(400, response.getStatus());
         verify(useCase, never()).process(any());
     }
 
     @Test
-    void returnsTheFailureWithTheMessageId() {
-        doThrow(new IllegalStateException("API Procesor down")).when(useCase).process(any());
+    void aFailureTheQueueWouldRedeliverIsReturnedWithTheMessageId() {
+        when(useCase.process(any())).thenThrow(new IllegalStateException("API Procesor down"));
 
-        Response response = resource.send(PAYLOAD, "m-1", null, 1);
+        Response response = resource.send(ROW, "m-1", null, 1);
 
         assertEquals(500, response.getStatus());
         MockQueueError error = (MockQueueError) response.getEntity();
         assertEquals("m-1", error.messageId());
         assertTrue(error.error().contains("API Procesor down"));
-    }
-
-    @Test
-    void failsWhenTheFlowPublishesNothing() {
-        Response response = resource.send(PAYLOAD, "m-1", null, 1);
-
-        assertEquals(500, response.getStatus());
-    }
-
-    @Test
-    void forgetsThePayloadOnceReturned() {
-        useCasePublishes();
-        resource.send(PAYLOAD, "m-1", null, 1);
-
-        assertTrue(publisher.take("m-1").isEmpty());
     }
 }

@@ -59,6 +59,10 @@ auth-server:
   refresh-check-interval: ${AUTH_REFRESH_CHECK_INTERVAL:15s}
   failure-backoff: ${AUTH_FAILURE_BACKOFF:5s}
 
+# AES-256 key (Base64, 32 bytes) for the fields encrypted in the Kafka event. A secret: never commit it.
+encryption:
+  key: ${ENCRYPTION_KEY}
+
 kafka-producer:
   topic: ${KAFKA_TOPIC:processed-records}
 

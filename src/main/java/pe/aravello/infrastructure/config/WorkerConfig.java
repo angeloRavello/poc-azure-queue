@@ -28,7 +28,10 @@ public interface WorkerConfig {
     @WithDefault("2s")
     Duration emptyQueueBackoff();
 
-    /** Deliveries after which a message is considered poison and discarded. */
+    /**
+     * Deliveries a message gets. A failure on the last one sends the original text to queue02
+     * (failed messages) instead of waiting for another redelivery.
+     */
     @WithDefault("5")
     int maxDeliveryAttempts();
 

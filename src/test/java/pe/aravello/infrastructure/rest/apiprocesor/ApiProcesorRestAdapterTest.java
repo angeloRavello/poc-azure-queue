@@ -9,6 +9,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import pe.aravello.domain.exception.MessageProcessingException;
+import pe.aravello.domain.model.CustomerRecord;
 import pe.aravello.domain.model.MessageContext;
 import pe.aravello.domain.model.ProcessingResult;
 import pe.aravello.infrastructure.rest.apiprocesor.generated.api.ProcessesApi;
@@ -40,6 +41,7 @@ class ApiProcesorRestAdapterTest {
 
     private static final UUID REQUEST_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
     private static final OffsetDateTime ENQUEUED_AT = OffsetDateTime.parse("2026-12-22T10:00:00Z");
+    private static final CustomerRecord RECORD = new CustomerRecord("CUST-1", "12345678", "4111111111111111");
     private static final MessageContext CONTEXT = new MessageContext("m-1", "c-1", 2, ENQUEUED_AT, "{\"name\":\"world\"}");
 
     @Mock
@@ -64,11 +66,13 @@ class ApiProcesorRestAdapterTest {
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
                 .thenReturn(ok);
 
-        adapter.process(CONTEXT);
+        adapter.process(CONTEXT, RECORD);
 
         ArgumentCaptor<ProcessRequest> body = ArgumentCaptor.forClass(ProcessRequest.class);
         verify(api).createProcess(eq("m-1"), eq(2L), eq("c-1"), eq("WORKER"), eq(REQUEST_ID), body.capture());
-        assertEquals("{\"name\":\"world\"}", body.getValue().getPayload());
+        assertEquals("CUST-1", body.getValue().getCustomerId());
+        assertEquals("12345678", body.getValue().getDocumentNumber());
+        assertEquals("4111111111111111", body.getValue().getCardNumber());
         assertEquals(ENQUEUED_AT, body.getValue().getEnqueuedAt());
     }
 
@@ -78,7 +82,7 @@ class ApiProcesorRestAdapterTest {
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
                 .thenReturn(ok);
 
-        ProcessingResult result = adapter.process(CONTEXT);
+        ProcessingResult result = adapter.process(CONTEXT, RECORD);
 
         assertEquals(new ProcessingResult("m-1", "REJECTED", "hello world"), result);
     }
@@ -88,7 +92,7 @@ class ApiProcesorRestAdapterTest {
         WebApplicationException cause = new WebApplicationException(503);
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenThrow(cause);
 
-        MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
+        MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 
         assertSame(cause, e.getCause());
         assertTrue(e.getMessage().contains(REQUEST_ID.toString()));
@@ -100,7 +104,7 @@ class ApiProcesorRestAdapterTest {
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
                 .thenReturn(noStatus);
 
-        MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
+        MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 
         assertInstanceOf(IllegalStateException.class, e.getCause());
     }
@@ -113,8 +117,8 @@ class ApiProcesorRestAdapterTest {
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), ids.capture(), any()))
                 .thenReturn(ok);
 
-        defaultAdapter.process(CONTEXT);
-        defaultAdapter.process(CONTEXT);
+        defaultAdapter.process(CONTEXT, RECORD);
+        defaultAdapter.process(CONTEXT, RECORD);
 
         assertEquals(2, ids.getAllValues().stream().distinct().count());
     }
@@ -126,7 +130,7 @@ class ApiProcesorRestAdapterTest {
                 .thenThrow(new WebApplicationException(401))
                 .thenReturn(ok);
 
-        ProcessingResult result = adapter.process(CONTEXT);
+        ProcessingResult result = adapter.process(CONTEXT, RECORD);
 
         assertEquals("PROCESSED", result.status());
         verify(tokenCache).invalidate("t1");
@@ -138,7 +142,7 @@ class ApiProcesorRestAdapterTest {
         WebApplicationException unauthorized = new WebApplicationException(401);
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenThrow(unauthorized);
 
-        MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
+        MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 
         assertSame(unauthorized, e.getCause());
         verify(tokenCache).invalidate("t1");
@@ -151,7 +155,7 @@ class ApiProcesorRestAdapterTest {
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
                 .thenThrow(new WebApplicationException(503));
 
-        assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
+        assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 
         verify(api, times(1)).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
         verify(tokenCache, never()).invalidate(anyString());
@@ -161,7 +165,7 @@ class ApiProcesorRestAdapterTest {
     void missingTokenFailsTheAttemptWithoutCallingTheApi() {
         when(tokenCache.token()).thenThrow(new IllegalStateException("auth down"));
 
-        assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
+        assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 
         verify(api, never()).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
     }
@@ -171,7 +175,7 @@ class ApiProcesorRestAdapterTest {
         Response response = response(ProcessResponse.StatusEnum.PROCESSED);
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenReturn(response);
 
-        adapter.process(CONTEXT);
+        adapter.process(CONTEXT, RECORD);
 
         verify(response).close();
     }
@@ -181,7 +185,7 @@ class ApiProcesorRestAdapterTest {
         Response response = response(new ProcessResponse().processId("m-1"));
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenReturn(response);
 
-        assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
+        assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 
         verify(response).close();
     }

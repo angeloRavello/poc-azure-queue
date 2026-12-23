@@ -13,7 +13,9 @@
       "X-Source-System": { "equalTo": "poc-azure-queue" }
     },
     "bodyPatterns": [
-      { "matchesJsonPath": "$.payload" }
+      { "matchesJsonPath": "$.customerId" },
+      { "matchesJsonPath": "$.documentNumber" },
+      { "matchesJsonPath": "$.cardNumber" }
     ]
   },
   "response": {

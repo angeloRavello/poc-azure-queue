@@ -8,6 +8,7 @@ import lombok.extern.jbosslog.JBossLog;
 import org.eclipse.microprofile.rest.client.inject.RestClient;
 import pe.aravello.application.port.out.ProcessorGateway;
 import pe.aravello.domain.exception.MessageProcessingException;
+import pe.aravello.domain.model.CustomerRecord;
 import pe.aravello.domain.model.MessageContext;
 import pe.aravello.domain.model.ProcessingResult;
 import pe.aravello.infrastructure.rest.apiprocesor.generated.api.ProcessesApi;
@@ -34,8 +35,8 @@ import java.util.function.Supplier;
  *
  * <p>A 401 means the API rejected the token before its expiry (revoked, keys rotated). The
  * adapter drops that token and retries once with a new one, in the same delivery attempt:
- * without this, every message would fail until the scheduled refresh and could reach the
- * poison limit.
+ * without this, every message would fail until the scheduled refresh and could use up its
+ * attempts and end in queue02.
  */
 @JBossLog
 @ApplicationScoped
@@ -62,9 +63,11 @@ public class ApiProcesorRestAdapter implements ProcessorGateway {
     }
 
     @Override
-    public ProcessingResult process(MessageContext context) {
+    public ProcessingResult process(MessageContext context, CustomerRecord record) {
         ProcessRequest request = new ProcessRequest()
-                .payload(context.payload())
+                .customerId(record.customerId())
+                .documentNumber(record.documentNumber())
+                .cardNumber(record.cardNumber())
                 .enqueuedAt(context.enqueuedAt());
         return call(context, request, true);
     }

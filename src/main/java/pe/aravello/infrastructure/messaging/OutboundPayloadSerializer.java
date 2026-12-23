@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
 import lombok.RequiredArgsConstructor;
 import pe.aravello.domain.exception.MessageProcessingException;
-import pe.aravello.domain.model.ProcessingResult;
 
 /**
  * Serializes the processing result the same way for every outbound channel.
@@ -16,11 +15,11 @@ public class OutboundPayloadSerializer {
 
     private final ObjectMapper objectMapper;
 
-    public String toJson(ProcessingResult result) {
+    public String toJson(Object value) {
         try {
-            return objectMapper.writeValueAsString(result);
+            return objectMapper.writeValueAsString(value);
         } catch (JsonProcessingException e) {
-            throw new MessageProcessingException("Failed to serialize processing result", e);
+            throw new MessageProcessingException("Failed to serialize outbound payload", e);
         }
     }
 }
