@@ -24,8 +24,9 @@ npm install --prefix .azurite azurite@3.38.0                                    
 .azurite\node_modules\.bin\azurite-queue --location .azurite\data --queuePort 10001 --skipApiVersionCheck   # start it (cmd); delete .azurite to reset
 docker compose up -d                      # alternative: Azurite on :10001 with queue01/queue02 created
 mvn quarkus:dev -Dquarkus.profile=local   # Azurite + WireMock stubs (src/test/resources/wiremock) on :8089
-mvn quarkus:dev -Plocal                   # same, via the Maven `local` profile
-ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev   # same, profile activated by env var (cmd: set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn quarkus:dev)
+ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev   # Maven `local` profile: quarkus.profile=local,mock-queue, no Azurite (cmd: set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn quarkus:dev)
+ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev -Dquarkus.profile=local   # Maven profile, but against Azurite (-D overrides the profile's value)
+curl -X POST http://localhost:8090/mock-queue/queue01/messages -d '{"name":"world"}'   # feed the flow in mock-queue (docs/mock-queue.md)
 mvn test -P '!local'                      # the `local` profile sets skipTests=true: disable it to run tests
 mvn quarkus:dev -Dquarkus.profile=local,load   # load test: API Procesor stub answers in 200-800 ms (docs/load-testing.md)
 mvn compile                           # also generates the API Procesor client (target/generated-sources/open-api)
@@ -75,6 +76,8 @@ infrastructure/
                      AzureQueueConsumer (queue01 daemon), AzureQueueMessagePublisher (queue02)
   messaging/azure/queueNN/   QueueNNProperties + QueueNNClient, one package per queue
   messaging/kafka/   MockKafkaEventPublisher (EventPublisher; logs only)
+  messaging/mock/    mock-queue build profile: MockQueueResource (POST /mock-queue/queue01/messages, port 8090)
+                     and MockQueueMessagePublisher replace the Azure consumer and queue02 publisher
 ```
 
 `docs/azure-queue-consumer.md` explains the consumer's design, the cases it covers and its known limits; read it before changing `AzureQueueConsumer`.
@@ -120,11 +123,13 @@ Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consum
 
 ## Local environment
 
+`mock-queue` profile (`docs/mock-queue.md`): Azure beans that must not exist in it (`AzureQueueConsumer`, its health checks, `AzureQueueMessagePublisher`) carry `@UnlessBuildProfile(MockQueueProfile.NAME)`; mock beans carry `@IfBuildProfile`. It is a build profile: a `prod` jar never contains the endpoint. A new Azure-only bean that would connect at startup needs the same `@UnlessBuildProfile`. In PowerShell, `-D` arguments with dots or commas must be quoted (`'-Dquarkus.profile=local,mock-queue'`). Port 8090, because Docker Desktop and WSL hold 8080 on this machine.
+
 `docs/local-azurite.md` is the source of truth for Azurite (Node.js in the local `.azurite` folder, or Docker Compose), configuration values and queue clients. Gotchas found while verifying it:
 
 - The Azure CLI rejects `UseDevelopmentStorage=true`; use the explicit `devstoreaccount1` connection string, ideally via `AZURE_STORAGE_CONNECTION_STRING`. The Java SDK accepts the shortcut.
 - In Git Bash, `az ... -o tsv` ends lines with `\r\n`: strip with `tr -d '\r'` before reusing values such as `popReceipt`, or Azurite answers `Authentication failure`.
-- Maven `local` profile (pom.xml): sets `quarkus.profile=local`, skips tests and JaCoCo, and disables container-based Dev Services one by one. Never use the global `quarkus.devservices.enabled=false`: it also kills the WireMock Dev Service even when WireMock is explicitly enabled. It activates with env `ENABLE_MAVEN_LOCAL_PROFILE=true`, which the docs set on the same line as the command. The name must stay upper case (Maven on Windows upper-cases `env.*` keys). In cmd write `set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn ...` with no space before `&&`: a space makes the value `true ` and the profile stays off. Verify test results with `-P '!local'` if the env var is set in your shell.
+- Maven `local` profile (pom.xml): sets `quarkus.profile=local,mock-queue` (no Azurite; pass `-Dquarkus.profile=local` to use Azurite), skips tests and JaCoCo, and disables container-based Dev Services one by one. Never use the global `quarkus.devservices.enabled=false`: it also kills the WireMock Dev Service even when WireMock is explicitly enabled. It activates with env `ENABLE_MAVEN_LOCAL_PROFILE=true`, which the docs set on the same line as the command. The name must stay upper case (Maven on Windows upper-cases `env.*` keys). In cmd write `set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn ...` with no space before `&&`: a space makes the value `true ` and the profile stays off. Verify test results with `-P '!local'` if the env var is set in your shell.
 - Load tests (`docs/load-testing.md`): start Azurite with `--inMemoryPersistence` (disk mode segfaulted under load) and keep the backlog at or below about 5,000 messages; Azurite slows down sharply as a queue grows and tops out near 40 msg/s for this flow. Never `az storage message clear` a large queue: it hangs Azurite. The WireMock Dev Service has 25 request threads and no setting to change them, so delayed responses cap it near 50 req/s; above `WORKER_CONCURRENCY=16` use WireMock standalone with `--async-response-enabled`.
 - On Windows, stopping `mvn quarkus:dev` from a background task can leave the Quarkus `java.exe` child running and holding port 8089. Check the port and stop that process before restarting.
 
