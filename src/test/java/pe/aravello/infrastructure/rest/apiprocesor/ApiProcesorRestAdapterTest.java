@@ -1,6 +1,7 @@
 package pe.aravello.infrastructure.rest.apiprocesor;
 
 import jakarta.ws.rs.WebApplicationException;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -28,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -58,8 +60,9 @@ class ApiProcesorRestAdapterTest {
 
     @Test
     void sendsPathQueryHeadersAndBodyFromTheMessage() {
+        Response ok = response(ProcessResponse.StatusEnum.PROCESSED);
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
-                .thenReturn(response(ProcessResponse.StatusEnum.PROCESSED));
+                .thenReturn(ok);
 
         adapter.process(CONTEXT);
 
@@ -71,8 +74,9 @@ class ApiProcesorRestAdapterTest {
 
     @Test
     void mapsTheResponseToTheDomain() {
+        Response ok = response(ProcessResponse.StatusEnum.REJECTED);
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
-                .thenReturn(response(ProcessResponse.StatusEnum.REJECTED));
+                .thenReturn(ok);
 
         ProcessingResult result = adapter.process(CONTEXT);
 
@@ -92,8 +96,9 @@ class ApiProcesorRestAdapterTest {
 
     @Test
     void responseWithoutStatusIsAFailure() {
+        Response noStatus = response(new ProcessResponse().processId("m-1"));
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
-                .thenReturn(new ProcessResponse().processId("m-1"));
+                .thenReturn(noStatus);
 
         MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
 
@@ -104,8 +109,9 @@ class ApiProcesorRestAdapterTest {
     void generatesANewRequestIdPerCall() {
         ApiProcesorRestAdapter defaultAdapter = new ApiProcesorRestAdapter(api, properties, tokenCache);
         ArgumentCaptor<UUID> ids = ArgumentCaptor.forClass(UUID.class);
+        Response ok = response(ProcessResponse.StatusEnum.PROCESSED);
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), ids.capture(), any()))
-                .thenReturn(response(ProcessResponse.StatusEnum.PROCESSED));
+                .thenReturn(ok);
 
         defaultAdapter.process(CONTEXT);
         defaultAdapter.process(CONTEXT);
@@ -115,9 +121,10 @@ class ApiProcesorRestAdapterTest {
 
     @Test
     void unauthorizedDropsTheTokenAndRetriesOnce() {
+        Response ok = response(ProcessResponse.StatusEnum.PROCESSED);
         when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
                 .thenThrow(new WebApplicationException(401))
-                .thenReturn(response(ProcessResponse.StatusEnum.PROCESSED));
+                .thenReturn(ok);
 
         ProcessingResult result = adapter.process(CONTEXT);
 
@@ -159,7 +166,34 @@ class ApiProcesorRestAdapterTest {
         verify(api, never()).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
     }
 
-    private static ProcessResponse response(ProcessResponse.StatusEnum status) {
-        return new ProcessResponse().processId("m-1").status(status).message("hello world");
+    @Test
+    void closesTheResponse() {
+        Response response = response(ProcessResponse.StatusEnum.PROCESSED);
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenReturn(response);
+
+        adapter.process(CONTEXT);
+
+        verify(response).close();
+    }
+
+    @Test
+    void closesTheResponseWhenTheBodyIsInvalid() {
+        Response response = response(new ProcessResponse().processId("m-1"));
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenReturn(response);
+
+        assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT));
+
+        verify(response).close();
+    }
+
+    private static Response response(ProcessResponse.StatusEnum status) {
+        return response(new ProcessResponse().processId("m-1").status(status).message("hello world"));
+    }
+
+    private static Response response(ProcessResponse body) {
+        Response response = mock(Response.class);
+        lenient().when(response.getStatus()).thenReturn(200);
+        when(response.readEntity(ProcessResponse.class)).thenReturn(body);
+        return response;
     }
 }

@@ -74,16 +74,18 @@ public class ApiProcesorRestAdapter implements ProcessorGateway {
         try {
             // The credentials provider reads this same cached value for the Authorization header.
             String token = tokenCache.token();
-            try {
-                ProcessResponse response = api.createProcess(
-                        context.messageId(),
-                        context.attempt(),
-                        context.correlationId(),
-                        properties.channelId(),
-                        requestId,
-                        request);
-                ProcessingResult result = toResult(response);
-                log.debugf("API Procesor responded with status %s (requestId=%s)", result.status(), requestId);
+            // 4xx/5xx never reach the try body: the default exception mapper throws
+            // WebApplicationException even though the method returns Response.
+            try (Response response = api.createProcess(
+                    context.messageId(),
+                    context.attempt(),
+                    context.correlationId(),
+                    properties.channelId(),
+                    requestId,
+                    request)) {
+                ProcessingResult result = toResult(response.readEntity(ProcessResponse.class));
+                log.debugf("API Procesor responded %d with status %s (requestId=%s)",
+                        response.getStatus(), result.status(), requestId);
                 return result;
             } catch (WebApplicationException e) {
                 if (!isUnauthorized(e)) {

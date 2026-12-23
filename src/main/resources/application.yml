@@ -27,6 +27,9 @@ quarkus:
         api_procesor_v1_yaml:
           base-package: pe.aravello.infrastructure.rest.apiprocesor.generated
           config-key: api-procesor
+          # Methods return jakarta.ws.rs.core.Response: the adapter reads the status and entity.
+          # 4xx/5xx still throw WebApplicationException (default MicroProfile exception mapper).
+          return-response: true
   rest-client:
     api-procesor:
       url: ${API_PROCESOR_URL}
