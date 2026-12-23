@@ -240,8 +240,12 @@
                 </property>
             </activation>
             <properties>
-                <!-- Start Quarkus with application-local.yml (Azurite + WireMock) -->
-                <quarkus.profile>local</quarkus.profile>
+                <!--
+                    Start Quarkus with application-local.yml (WireMock stubs) plus mock-queue (HTTP endpoint
+                    instead of Azure Storage Queue, no Azurite needed). To run against Azurite instead,
+                    override it on the command line: -Dquarkus.profile=local
+                -->
+                <quarkus.profile>local,mock-queue</quarkus.profile>
 
                 <!-- Skip unit tests and coverage -->
                 <skipTests>true</skipTests>
