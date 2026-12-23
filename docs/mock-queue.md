@@ -20,27 +20,37 @@ The port is `8090`, not `8080`, because Docker Desktop and WSL often hold `8080`
 
 ## 2. Start it
 
-`mock-queue` only replaces the queues. Combine it with another profile for the rest of the configuration; with `local` you get the WireMock stubs for API Procesor and the auth server.
+`mock-queue` only replaces the queues. It is combined with `local`, which brings the WireMock stubs for API Procesor and the auth server. The [Maven local profile](../README.md#maven-local-profile) already sets `quarkus.profile=local,mock-queue`, so enabling it is enough.
 
 Git Bash:
 
 ```shell
-ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev -Dquarkus.profile=local,mock-queue
+ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev
 ```
 
 cmd (no space before `&&`):
 
 ```shell
-set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn quarkus:dev -Dquarkus.profile=local,mock-queue
+set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn quarkus:dev
 ```
 
-PowerShell needs quotes around the argument; without them the comma splits it and Maven fails:
+PowerShell:
 
 ```shell
-$env:ENABLE_MAVEN_LOCAL_PROFILE='true'; mvn quarkus:dev '-Dquarkus.profile=local,mock-queue'
+$env:ENABLE_MAVEN_LOCAL_PROFILE='true'; mvn quarkus:dev
 ```
 
-The log shows `Profiles mock-queue,local activated` and `Listening on: http://localhost:8090`.
+Without the Maven profile, select both Quarkus profiles by hand. PowerShell needs the `-D` argument in quotes, or Maven fails:
+
+```shell
+mvn quarkus:dev -Dquarkus.profile=local,mock-queue
+```
+
+```shell
+mvn quarkus:dev '-Dquarkus.profile=local,mock-queue'
+```
+
+The log shows `Profiles mock-queue,local activated` and `Listening on: http://localhost:8090`. To run against Azurite instead, override the profile with `-Dquarkus.profile=local` ([local-azurite.md](local-azurite.md)).
 
 ## 3. Send a message
 

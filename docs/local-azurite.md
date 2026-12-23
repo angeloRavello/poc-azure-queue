@@ -205,10 +205,10 @@ QUEUE02_CONNECTION_STRING=UseDevelopmentStorage=true
 mvn quarkus:dev -Dquarkus.profile=local
 ```
 
-With the Maven `local` profile, set the variable on the same line instead (see the README for cmd and PowerShell):
+With the Maven `local` profile, set the variable on the same line and keep `-Dquarkus.profile=local`; without it the Maven profile starts `local,mock-queue`, which does not use Azurite (see the README for cmd and PowerShell):
 
 ```shell
-ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev
+ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev -Dquarkus.profile=local
 ```
 
 The `local` profile also starts WireMock stubs of API Procesor and the auth server on port 8089, so no other service is needed.

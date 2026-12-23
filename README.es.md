@@ -52,21 +52,21 @@ az storage queue create -n queue01 --only-show-errors
 az storage queue create -n queue02 --only-show-errors
 ```
 
-**3. Inicia la aplicación** con el perfil `local`. Apunta a Azurite e inicia los stubs de WireMock (API Procesor y servidor de autenticación) en el puerto 8089. Define `ENABLE_MAVEN_LOCAL_PROFILE=true` en la misma línea para habilitar el [perfil local de Maven](#perfil-local-de-maven) (recomendado):
+**3. Inicia la aplicación** con el perfil `local`. Apunta a Azurite e inicia los stubs de WireMock (API Procesor y servidor de autenticación) en el puerto 8089. Define `ENABLE_MAVEN_LOCAL_PROFILE=true` en la misma línea para habilitar el [perfil local de Maven](#perfil-local-de-maven) (recomendado), y pasa `-Dquarkus.profile=local`: el perfil de Maven por sí solo inicia `local,mock-queue`, que reemplaza las colas por un endpoint HTTP y no usa Azurite ([docs/mock-queue.es.md](docs/mock-queue.es.md)). PowerShell necesita el argumento `-D` entre comillas:
 
 ```shell
 # Git Bash, Linux, macOS
-ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev
+ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev -Dquarkus.profile=local
 ```
 
 ```bat
 :: cmd
-set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn quarkus:dev
+set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn quarkus:dev -Dquarkus.profile=local
 ```
 
 ```powershell
 # PowerShell
-$env:ENABLE_MAVEN_LOCAL_PROFILE='true'; mvn quarkus:dev
+$env:ENABLE_MAVEN_LOCAL_PROFILE='true'; mvn quarkus:dev '-Dquarkus.profile=local'
 ```
 
 Sin él, selecciona el perfil de Quarkus manualmente:
@@ -105,7 +105,7 @@ El `pom.xml` tiene un perfil de Maven llamado `local` para el desarrollo diario.
 
 | Configuración | Efecto |
 |---|---|
-| `quarkus.profile=local` | Quarkus inicia con `application-local.yml` (Azurite + WireMock), por lo que `mvn quarkus:dev` no necesita flags adicionales |
+| `quarkus.profile=local,mock-queue` | Quarkus inicia con `application-local.yml` (stubs de WireMock) más [`mock-queue`](docs/mock-queue.es.md): un endpoint HTTP reemplaza las colas, por lo que `mvn quarkus:dev` no necesita flags adicionales ni Azurite. Agrega `-Dquarkus.profile=local` para usar Azurite |
 | `skipTests=true`, `jacoco.skip=true` | Las pruebas unitarias y el reporte de cobertura se omiten en cualquier comando de Maven |
 | `quarkus.test.continuous-testing=disabled` | El modo dev no prepara las pruebas continuas |
 | `quarkus.analytics.disabled=true` | Sin aviso ni envío de analíticas de build de Quarkus |

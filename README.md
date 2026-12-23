@@ -52,21 +52,21 @@ az storage queue create -n queue01 --only-show-errors
 az storage queue create -n queue02 --only-show-errors
 ```
 
-**3. Start the application** with the `local` profile. It points to Azurite and starts the WireMock stubs (API Procesor and auth server) on port 8089. Set `ENABLE_MAVEN_LOCAL_PROFILE=true` on the same line to enable the [Maven local profile](#maven-local-profile) (recommended):
+**3. Start the application** with the `local` profile. It points to Azurite and starts the WireMock stubs (API Procesor and auth server) on port 8089. Set `ENABLE_MAVEN_LOCAL_PROFILE=true` on the same line to enable the [Maven local profile](#maven-local-profile) (recommended), and pass `-Dquarkus.profile=local`: the Maven profile alone starts `local,mock-queue`, which replaces the queues with an HTTP endpoint and does not use Azurite ([docs/mock-queue.md](docs/mock-queue.md)). PowerShell needs the `-D` argument in quotes:
 
 ```shell
 # Git Bash, Linux, macOS
-ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev
+ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev -Dquarkus.profile=local
 ```
 
 ```bat
 :: cmd
-set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn quarkus:dev
+set ENABLE_MAVEN_LOCAL_PROFILE=true&& mvn quarkus:dev -Dquarkus.profile=local
 ```
 
 ```powershell
 # PowerShell
-$env:ENABLE_MAVEN_LOCAL_PROFILE='true'; mvn quarkus:dev
+$env:ENABLE_MAVEN_LOCAL_PROFILE='true'; mvn quarkus:dev '-Dquarkus.profile=local'
 ```
 
 Without it, select the Quarkus profile by hand:
@@ -105,7 +105,7 @@ The `pom.xml` has a Maven profile named `local` for day-to-day development. When
 
 | Setting | Effect |
 |---|---|
-| `quarkus.profile=local` | Quarkus starts with `application-local.yml` (Azurite + WireMock), so `mvn quarkus:dev` needs no extra flags |
+| `quarkus.profile=local,mock-queue` | Quarkus starts with `application-local.yml` (WireMock stubs) plus [`mock-queue`](docs/mock-queue.md): an HTTP endpoint replaces the queues, so `mvn quarkus:dev` needs neither extra flags nor Azurite. Add `-Dquarkus.profile=local` to use Azurite instead |
 | `skipTests=true`, `jacoco.skip=true` | Unit tests and the coverage report are skipped in every Maven command |
 | `quarkus.test.continuous-testing=disabled` | Dev mode does not prepare continuous testing |
 | `quarkus.analytics.disabled=true` | No Quarkus build analytics prompt or upload |
