@@ -1,0 +1,20 @@
+# Profile mock-queue: Azure Storage Queue is replaced by an HTTP endpoint, so nothing connects
+# to Azure. POST the message content to http://localhost:8090/mock-queue/queue01/messages and the
+# response is what would have been published to queue02. Combine it with another profile for
+# the rest of the configuration, e.g. -Dquarkus.profile=local,mock-queue (docs/mock-queue.md).
+quarkus:
+  http:
+    host-enabled: true
+    # Not 8080: Docker Desktop and WSL often hold it on Windows.
+    port: 8090
+
+# The queue clients are not used in this profile, but their @ConfigMapping still needs values.
+azure:
+  storage:
+    queues:
+      queue01:
+        name: queue01
+        connection-string: not-used-in-mock-queue
+      queue02:
+        name: queue02
+        connection-string: not-used-in-mock-queue

@@ -1,5 +1,6 @@
 package pe.aravello.infrastructure.health;
 
+import io.quarkus.arc.profile.UnlessBuildProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import lombok.RequiredArgsConstructor;
 import org.eclipse.microprofile.health.HealthCheck;
@@ -8,6 +9,7 @@ import org.eclipse.microprofile.health.Liveness;
 import pe.aravello.infrastructure.config.WorkerConfig;
 import pe.aravello.infrastructure.messaging.azure.AzureQueueConsumer;
 import pe.aravello.infrastructure.messaging.azure.PollerStatus;
+import pe.aravello.infrastructure.messaging.mock.MockQueueProfile;
 
 /**
  * Fails only when restarting the pod would help: the poller thread died, or it has not finished a
@@ -18,6 +20,7 @@ import pe.aravello.infrastructure.messaging.azure.PollerStatus;
  */
 @Liveness
 @ApplicationScoped
+@UnlessBuildProfile(MockQueueProfile.NAME)
 @RequiredArgsConstructor
 public class QueueConsumerLivenessCheck implements HealthCheck {
 

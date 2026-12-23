@@ -3,6 +3,7 @@ package pe.aravello.infrastructure.messaging.azure;
 import com.azure.storage.queue.models.QueueMessageItem;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
+import io.quarkus.arc.profile.UnlessBuildProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import lombok.RequiredArgsConstructor;
@@ -12,6 +13,7 @@ import pe.aravello.domain.model.MessageContext;
 import pe.aravello.infrastructure.config.WorkerConfig;
 import pe.aravello.infrastructure.logging.MessageLogContext;
 import pe.aravello.infrastructure.messaging.azure.queue01.Queue01Client;
+import pe.aravello.infrastructure.messaging.mock.MockQueueProfile;
 
 import java.time.Duration;
 import java.util.List;
@@ -35,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @JBossLog
 @ApplicationScoped
+@UnlessBuildProfile(MockQueueProfile.NAME)
 @RequiredArgsConstructor
 public class AzureQueueConsumer {
 

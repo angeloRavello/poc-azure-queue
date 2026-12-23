@@ -1,5 +1,6 @@
 package pe.aravello.infrastructure.messaging.azure;
 
+import io.quarkus.arc.profile.UnlessBuildProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.jbosslog.JBossLog;
@@ -9,9 +10,11 @@ import pe.aravello.domain.model.MessageContext;
 import pe.aravello.domain.model.ProcessingResult;
 import pe.aravello.infrastructure.messaging.OutboundPayloadSerializer;
 import pe.aravello.infrastructure.messaging.azure.queue02.Queue02Client;
+import pe.aravello.infrastructure.messaging.mock.MockQueueProfile;
 
 @JBossLog
 @ApplicationScoped
+@UnlessBuildProfile(MockQueueProfile.NAME)
 @RequiredArgsConstructor
 public class AzureQueueMessagePublisher implements MessagePublisher {
 

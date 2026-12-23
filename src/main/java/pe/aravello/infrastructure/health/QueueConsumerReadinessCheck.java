@@ -1,5 +1,6 @@
 package pe.aravello.infrastructure.health;
 
+import io.quarkus.arc.profile.UnlessBuildProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import lombok.RequiredArgsConstructor;
 import org.eclipse.microprofile.health.HealthCheck;
@@ -7,6 +8,7 @@ import org.eclipse.microprofile.health.HealthCheckResponse;
 import org.eclipse.microprofile.health.Readiness;
 import pe.aravello.infrastructure.messaging.azure.AzureQueueConsumer;
 import pe.aravello.infrastructure.messaging.azure.PollerStatus;
+import pe.aravello.infrastructure.messaging.mock.MockQueueProfile;
 
 /**
  * Up once the consumer is running and its latest receive reached the queue.
@@ -17,6 +19,7 @@ import pe.aravello.infrastructure.messaging.azure.PollerStatus;
  */
 @Readiness
 @ApplicationScoped
+@UnlessBuildProfile(MockQueueProfile.NAME)
 @RequiredArgsConstructor
 public class QueueConsumerReadinessCheck implements HealthCheck {
 
