@@ -204,6 +204,7 @@ Do the same for builds meant to be shared or deployed (`mvn package -P '!local'`
 | `AUTH_SERVER_URL` | yes | | Base URL of the auth server (`POST /oauth2/token`) |
 | `AUTH_CLIENT_ID` | yes | | OAuth client id |
 | `AUTH_CLIENT_SECRET` | yes | | OAuth client secret |
+| `AUTH_SCOPE` | yes | | Scope requested with the token |
 | `AUTH_REFRESH_BEFORE_EXPIRY` | no | `60s` | How long before expiry the token is replaced (4 min for a 5-min token) |
 | `AUTH_REFRESH_CHECK_INTERVAL` | no | `15s` | How often the scheduler checks whether a refresh is due |
 | `AUTH_FAILURE_BACKOFF` | no | `5s` | After a failed token request, how long callers fail fast before calling the auth server again |

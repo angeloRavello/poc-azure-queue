@@ -204,6 +204,7 @@ Haz lo mismo para los builds que se vayan a compartir o desplegar (`mvn package 
 | `AUTH_SERVER_URL` | sí | | URL base del servidor de autenticación (`POST /oauth2/token`) |
 | `AUTH_CLIENT_ID` | sí | | Client id de OAuth |
 | `AUTH_CLIENT_SECRET` | sí | | Client secret de OAuth |
+| `AUTH_SCOPE` | sí | | Scope que se pide junto con el token |
 | `AUTH_REFRESH_BEFORE_EXPIRY` | no | `60s` | Cuánto antes de expirar se reemplaza el token (4 min para un token de 5 min) |
 | `AUTH_REFRESH_CHECK_INTERVAL` | no | `15s` | Cada cuánto el scheduler revisa si toca renovar |
 | `AUTH_FAILURE_BACKOFF` | no | `5s` | Tras una solicitud de token fallida, cuánto tiempo fallan rápido los llamadores antes de volver a llamar al servidor de autenticación |

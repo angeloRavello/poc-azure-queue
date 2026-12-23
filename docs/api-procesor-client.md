@@ -79,7 +79,7 @@ StartupEvent (@Priority(APPLICATION), before the consumer starts)
  queue01-worker-0 ... queue01-worker-15
 ```
 
-- **`AuthServerRestClient`** calls `POST /oauth2/token` with the form `grant_type=client_credentials`, `client_id` and `client_secret`. The response has `access_token`, `token_type` and `expires_in`.
+- **`AuthServerRestClient`** calls `POST /oauth2/token` with no body and the query parameters `grant_type=client_credentials`, `client_id`, `client_secret` and `scope` (from `auth-server.scope`). The response has `access_token`, `token_type` and `expires_in`. Because the auth server's contract puts the secret in the URL, never enable REST client request logging for `auth-server`: the secret would end up in the logs.
 - **`AccessTokenCache`** holds one token per pod. On the hot path, `token()` is a volatile read: no lock, no network.
 - **`AccessTokenRefreshJob`** fetches the first token on `StartupEvent` with `@Priority(APPLICATION)`, so it runs before the queue consumer starts (a failure at startup is not fatal). Then `@Scheduled(every = "15s", concurrentExecution = SKIP)` calls `refreshIfDue()`.
 - **Refresh is due at `expiresAt - refresh-before-expiry`.** With a 5-minute token and `60s`, that is minute 4. The margin is capped at half the token lifetime.
@@ -109,7 +109,7 @@ The stubs live in `src/test/resources/wiremock/mappings/`. The load profile has 
 
 | File                               | Behavior                                                                                                                                                              |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auth-token.json`                  | Accepts client id `local-client` and secret `local-secret`; returns a `local-<random>` token with `expires_in` 300                                                    |
+| `auth-token.json`                  | Accepts query params client id `local-client`, secret `local-secret` and scope `api-procesor.process`; returns a `local-<random>` token with `expires_in` 300                                                    |
 | `auth-token-invalid-client.json`   | Priority 10 fallback: `401 invalid_client`                                                                                                                            |
 | `api-procesor-create-process.json` | Requires the Bearer token, the `attempt` query param, the three headers, `X-Source-System: poc-azure-queue` and `$.payload`; returns `processId` equal to the path id |
 | `api-procesor-unauthorized.json`   | Priority 10 fallback: `401`                                                                                                                                           |
