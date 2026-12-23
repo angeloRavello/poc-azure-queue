@@ -29,7 +29,10 @@ quarkus:
         api_procesor_v1_yaml:
           base-package: pe.aravello.infrastructure.rest.apiprocesor.generated
           config-key: api-procesor
+          return-response: true
 ```
+
+`return-response: true` hace que cada método devuelva `jakarta.ws.rs.core.Response` en lugar del modelo, para que el adapter pueda leer el status HTTP. El adapter lee el body con `readEntity(ProcessResponse.class)` y cierra la respuesta con try-with-resources. Los status de error (4xx/5xx) nunca devuelven un `Response`: el mapper de excepciones por defecto de MicroProfile sigue lanzando `WebApplicationException`, sin importar el tipo de retorno, así que el manejo del 401 que se describe más abajo no cambia.
 
 Para cambiar el cliente, edita el YAML y ejecuta `mvn compile` (funciona en cmd y Git Bash). Nunca edites el código generado. La clave del spec es el nombre de archivo saneado: `api-procesor-v1.yaml` se convierte en `api_procesor_v1_yaml`. Solo el adaptador `ApiProcesorRestAdapter` toca los tipos generados; la capa de aplicación ve únicamente `ProcessorGateway` y los records de dominio.
 
