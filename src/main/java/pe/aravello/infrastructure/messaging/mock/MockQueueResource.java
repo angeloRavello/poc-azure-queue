@@ -67,9 +67,11 @@ public class MockQueueResource {
                 ProcessingOutcome outcome = useCase.process(context);
                 return Response.ok(outcome).header(MESSAGE_ID, id).header(CORRELATION_ID, correlation).build();
             } catch (RuntimeException e) {
-                // Inside the MDC scope, so the error log keeps messageId and correlationId.
+                // Inside the MDC scope, so the error log keeps messageId and correlationId. The body
+                // gets a fixed text: exception messages are for the log, not for HTTP callers.
                 log.errorf(e, "[mock] Message processing failed; a real queue would redeliver it");
-                return error(Response.Status.INTERNAL_SERVER_ERROR, id, String.valueOf(e.getMessage()));
+                return error(Response.Status.INTERNAL_SERVER_ERROR, id,
+                        "Processing failed; a real queue would redeliver the message. See the log for details");
             }
         }
     }

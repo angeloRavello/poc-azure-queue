@@ -49,6 +49,11 @@ class PipeDelimitedRecordParserTest {
     }
 
     @Test
+    void aCarriageReturnInsideTheRowIsInvalid() {
+        assertThrows(InvalidMessageException.class, () -> parser.parse("CUST-1|1234\r5678|4111111111111111"));
+    }
+
+    @Test
     void severalRowsInOneMessageAreInvalid() {
         assertThrows(InvalidMessageException.class, () -> parser.parse("A|1|2\nB|3|4"));
     }

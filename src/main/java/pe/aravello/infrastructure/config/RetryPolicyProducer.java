@@ -1,5 +1,6 @@
 package pe.aravello.infrastructure.config;
 
+import io.quarkus.runtime.Startup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Singleton;
@@ -9,7 +10,10 @@ import pe.aravello.application.service.RetryPolicy;
 @ApplicationScoped
 public class RetryPolicyProducer {
 
+    // @Startup builds it at boot, so an invalid worker.max-delivery-attempts stops the app at
+    // startup instead of failing every message.
     @Produces
+    @Startup
     @Singleton
     RetryPolicy retryPolicy(WorkerConfig config) {
         return new RetryPolicy(config.maxDeliveryAttempts());

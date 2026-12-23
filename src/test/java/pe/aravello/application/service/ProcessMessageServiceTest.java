@@ -18,6 +18,7 @@ import pe.aravello.domain.model.ProcessingOutcome;
 import pe.aravello.domain.model.ProcessingResult;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -152,6 +153,26 @@ class ProcessMessageServiceTest {
         doThrow(new IllegalStateException("queue02 down")).when(failedMessagePublisher).publish(any());
 
         assertThrows(IllegalStateException.class, () -> service.process(context));
+    }
+
+    @Test
+    void encryptionFailureIsRetriedLikeAnyTransientFailure() {
+        MessageContext context = attempt(1);
+        when(recordParser.parse(ROW)).thenReturn(RECORD);
+        when(processorGateway.process(context, RECORD)).thenReturn(RESULT);
+        when(eventFactory.create(context, RECORD, RESULT)).thenThrow(new IllegalStateException("Field encryption failed"));
+
+        assertThrows(IllegalStateException.class, () -> service.process(context));
+        verifyNoInteractions(eventPublisher, failedMessagePublisher);
+    }
+
+    @Test
+    void theDivertReasonNeverContainsThePayload() {
+        when(recordParser.parse(ROW)).thenThrow(new InvalidMessageException("expected at least 3 fields"));
+
+        ProcessingOutcome outcome = service.process(attempt(1));
+
+        assertFalse(outcome.reason().contains("4111111111111111"));
     }
 
     @Test

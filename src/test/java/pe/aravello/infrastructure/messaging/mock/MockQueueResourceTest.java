@@ -18,6 +18,7 @@ import pe.aravello.infrastructure.messaging.mock.MockQueueResource.MockQueueErro
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -124,6 +125,6 @@ class MockQueueResourceTest {
         assertEquals(500, response.getStatus());
         MockQueueError error = (MockQueueError) response.getEntity();
         assertEquals("m-1", error.messageId());
-        assertTrue(error.error().contains("API Procesor down"));
+        assertFalse(error.error().contains("API Procesor down"), "exception details stay in the log");
     }
 }
