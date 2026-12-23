@@ -13,6 +13,11 @@ quarkus:
     category:
       "pe.aravello":
         level: DEBUG
+      # The WireMock stub logs every request it receives, body and headers included: card numbers,
+      # the Bearer token and the client secret would land in the log. Inspect requests with
+      # GET http://localhost:8089/__admin/requests instead.
+      "io.quarkiverse.wiremock.devservice.WireMockServer":
+        level: WARN
 
 azure:
   storage:
