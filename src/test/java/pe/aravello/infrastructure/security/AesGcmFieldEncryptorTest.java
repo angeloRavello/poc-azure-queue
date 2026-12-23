@@ -21,37 +21,45 @@ class AesGcmFieldEncryptorTest {
     void roundTrips() {
         AesGcmFieldEncryptor encryptor = encryptor(KEY);
 
-        String encrypted = encryptor.encrypt("4111111111111111");
+        String encrypted = encryptor.encrypt("cardNumber", "4111111111111111");
 
         assertTrue(encrypted.startsWith(AesGcmFieldEncryptor.VERSION_PREFIX));
-        assertEquals("4111111111111111", encryptor.decrypt(encrypted));
+        assertEquals("4111111111111111", encryptor.decrypt("cardNumber", encrypted));
     }
 
     @Test
     void sameInputGivesDifferentOutputs() {
         AesGcmFieldEncryptor encryptor = encryptor(KEY);
 
-        assertNotEquals(encryptor.encrypt("12345678"), encryptor.encrypt("12345678"));
+        assertNotEquals(encryptor.encrypt("documentNumber", "12345678"), encryptor.encrypt("documentNumber", "12345678"));
     }
 
     @Test
     void tamperedValueFailsToDecrypt() {
         AesGcmFieldEncryptor encryptor = encryptor(KEY);
-        byte[] raw = Base64.getDecoder().decode(encryptor.encrypt("12345678").substring(3));
+        byte[] raw = Base64.getDecoder().decode(encryptor.encrypt("documentNumber", "12345678").substring(3));
         raw[raw.length - 1] ^= 1;
         String tampered = AesGcmFieldEncryptor.VERSION_PREFIX + Base64.getEncoder().encodeToString(raw);
 
-        assertThrows(IllegalStateException.class, () -> encryptor.decrypt(tampered));
+        assertThrows(IllegalStateException.class, () -> encryptor.decrypt("documentNumber", tampered));
     }
 
     @Test
     void anotherKeyCannotDecrypt() {
-        String encrypted = encryptor(KEY).encrypt("12345678");
+        String encrypted = encryptor(KEY).encrypt("documentNumber", "12345678");
         byte[] other = new byte[32];
         other[0] = 1;
 
         assertThrows(IllegalStateException.class,
-                () -> encryptor(Base64.getEncoder().encodeToString(other)).decrypt(encrypted));
+                () -> encryptor(Base64.getEncoder().encodeToString(other)).decrypt("documentNumber", encrypted));
+    }
+
+    @Test
+    void aValueMovedToAnotherFieldFailsToDecrypt() {
+        AesGcmFieldEncryptor encryptor = encryptor(KEY);
+        String encryptedDocument = encryptor.encrypt("documentNumber", "12345678");
+
+        assertThrows(IllegalStateException.class, () -> encryptor.decrypt("cardNumber", encryptedDocument));
     }
 
     @Test

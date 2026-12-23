@@ -17,8 +17,10 @@ import java.util.Base64;
 /**
  * AES-256-GCM: authenticated encryption, so a tampered value fails to decrypt instead of
  * yielding garbage. Every call uses a fresh random 12-byte IV, so equal inputs give different
- * outputs. Output format: {@code v1:} + Base64(IV + ciphertext + 16-byte tag). The version prefix
- * leaves room to rotate keys or algorithms without breaking consumers.
+ * outputs. The field name is bound as additional authenticated data (AAD), so a value moved to
+ * another field fails to decrypt. Output format: {@code v1:} + Base64(IV + ciphertext + 16-byte
+ * tag); decrypting needs the key, the IV from the value and the same field name as AAD. The
+ * version prefix leaves room to rotate keys or algorithms without breaking consumers.
  *
  * <p>{@code @Startup} builds the bean at boot, so a missing or malformed key stops the app at
  * startup instead of failing the first message.
@@ -41,13 +43,14 @@ public class AesGcmFieldEncryptor implements FieldEncryptor {
     }
 
     @Override
-    public String encrypt(String plaintext) {
+    public String encrypt(String field, String plaintext) {
         byte[] iv = new byte[IV_BYTES];
         random.nextBytes(iv);
         try {
             // Cipher is not thread-safe: one instance per call.
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
+            cipher.updateAAD(field.getBytes(StandardCharsets.UTF_8));
             byte[] ciphertext = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
             byte[] out = ByteBuffer.allocate(iv.length + ciphertext.length).put(iv).put(ciphertext).array();
             return VERSION_PREFIX + Base64.getEncoder().encodeToString(out);
@@ -57,7 +60,7 @@ public class AesGcmFieldEncryptor implements FieldEncryptor {
     }
 
     /** Reverse of {@link #encrypt}. Consumers of the event do this; here it backs the tests. */
-    String decrypt(String encrypted) {
+    String decrypt(String field, String encrypted) {
         if (!encrypted.startsWith(VERSION_PREFIX)) {
             throw new IllegalArgumentException("Unsupported encrypted value format");
         }
@@ -65,6 +68,7 @@ public class AesGcmFieldEncryptor implements FieldEncryptor {
         try {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, in, 0, IV_BYTES));
+            cipher.updateAAD(field.getBytes(StandardCharsets.UTF_8));
             return new String(cipher.doFinal(in, IV_BYTES, in.length - IV_BYTES), StandardCharsets.UTF_8);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Field decryption failed", e);

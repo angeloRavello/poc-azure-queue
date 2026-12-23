@@ -16,6 +16,10 @@ import pe.aravello.domain.model.ProcessingResult;
 @RequiredArgsConstructor
 public class ProcessedRecordEventFactory {
 
+    /** Field names bound to each ciphertext; consumers pass the same ones to decrypt. */
+    public static final String DOCUMENT_NUMBER = "documentNumber";
+    public static final String CARD_NUMBER = "cardNumber";
+
     private final FieldEncryptor encryptor;
 
     public ProcessedRecordEvent create(MessageContext context, CustomerRecord record, ProcessingResult result) {
@@ -24,8 +28,8 @@ public class ProcessedRecordEventFactory {
                 result.status(),
                 result.message(),
                 record.customerId(),
-                encryptor.encrypt(record.documentNumber()),
-                encryptor.encrypt(record.cardNumber()),
+                encryptor.encrypt(DOCUMENT_NUMBER, record.documentNumber()),
+                encryptor.encrypt(CARD_NUMBER, record.cardNumber()),
                 context.enqueuedAt());
     }
 }
