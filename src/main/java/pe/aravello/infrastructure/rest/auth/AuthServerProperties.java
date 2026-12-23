@@ -16,6 +16,9 @@ public interface AuthServerProperties {
 
     String clientSecret();
 
+    /** Scope requested with the token, sent as the {@code scope} query parameter. */
+    String scope();
+
     /**
      * How long before expiry the token is replaced. With a 5-minute token and the default of
      * 1 minute, a new token is fetched every 4 minutes.

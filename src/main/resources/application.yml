@@ -51,6 +51,7 @@ api-procesor:
 auth-server:
   client-id: ${AUTH_CLIENT_ID}
   client-secret: ${AUTH_CLIENT_SECRET}
+  scope: ${AUTH_SCOPE}
   refresh-before-expiry: ${AUTH_REFRESH_BEFORE_EXPIRY:60s}
   refresh-check-interval: ${AUTH_REFRESH_CHECK_INTERVAL:15s}
   failure-backoff: ${AUTH_FAILURE_BACKOFF:5s}

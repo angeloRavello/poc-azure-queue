@@ -2,13 +2,11 @@
   "request": {
     "method": "POST",
     "urlPath": "/oauth2/token",
-    "headers": {
-      "Content-Type": { "contains": "application/x-www-form-urlencoded" }
-    },
-    "formParameters": {
+    "queryParameters": {
       "grant_type": { "equalTo": "client_credentials" },
       "client_id": { "equalTo": "local-client" },
-      "client_secret": { "equalTo": "local-secret" }
+      "client_secret": { "equalTo": "local-secret" },
+      "scope": { "equalTo": "api-procesor.process" }
     }
   },
   "response": {

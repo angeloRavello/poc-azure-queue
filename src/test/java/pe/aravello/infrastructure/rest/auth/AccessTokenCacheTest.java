@@ -50,6 +50,7 @@ class AccessTokenCacheTest {
     void setUp() {
         lenient().when(properties.clientId()).thenReturn("client");
         lenient().when(properties.clientSecret()).thenReturn("secret");
+        lenient().when(properties.scope()).thenReturn("scope");
         lenient().when(properties.refreshBeforeExpiry()).thenReturn(Duration.ofSeconds(60));
         lenient().when(properties.failureBackoff()).thenReturn(Duration.ofSeconds(5));
         cache = new AccessTokenCache(authServer, properties, clock);
@@ -64,7 +65,7 @@ class AccessTokenCacheTest {
         assertEquals("t1", cache.token());
         assertTrue(cache.hasUsableToken());
         assertEquals(Optional.of(START.plusSeconds(300)), cache.expiresAt());
-        verify(authServer).requestToken("client_credentials", "client", "secret");
+        verify(authServer).requestToken("client_credentials", "client", "secret", "scope");
     }
 
     @Test
@@ -76,7 +77,7 @@ class AccessTokenCacheTest {
             assertEquals("t1", cache.token());
         }
 
-        verify(authServer, times(1)).requestToken(anyString(), anyString(), anyString());
+        verify(authServer, times(1)).requestToken(anyString(), anyString(), anyString(), anyString());
     }
 
     @ParameterizedTest(name = "after {0}s: refreshed={1}")
@@ -100,7 +101,7 @@ class AccessTokenCacheTest {
     void failedRefreshKeepsTheCurrentTokenUntilItExpires() {
         givenTokens("t1");
         cache.refreshIfDue();
-        when(authServer.requestToken(anyString(), anyString(), anyString())).thenThrow(new RuntimeException("auth down"));
+        when(authServer.requestToken(anyString(), anyString(), anyString(), anyString())).thenThrow(new RuntimeException("auth down"));
         clock.advance(Duration.ofSeconds(250));
 
         assertThrows(RuntimeException.class, cache::refreshIfDue);
@@ -121,7 +122,7 @@ class AccessTokenCacheTest {
 
     @Test
     void noTokenAndAuthServerDownFailsTheRequest() {
-        when(authServer.requestToken(anyString(), anyString(), anyString())).thenThrow(new RuntimeException("auth down"));
+        when(authServer.requestToken(anyString(), anyString(), anyString(), anyString())).thenThrow(new RuntimeException("auth down"));
 
         assertThrows(RuntimeException.class, cache::token);
         assertFalse(cache.hasUsableToken());
@@ -146,7 +147,7 @@ class AccessTokenCacheTest {
     @ParameterizedTest
     @CsvSource(value = {"NULL, 300", "'', 300", "' ', 300", "t1, 0", "t1, -1"}, nullValues = "NULL")
     void rejectsInvalidTokenResponses(String accessToken, long expiresIn) {
-        when(authServer.requestToken(anyString(), anyString(), anyString()))
+        when(authServer.requestToken(anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(new TokenResponse(accessToken, "Bearer", expiresIn));
 
         assertThrows(IllegalStateException.class, cache::refreshIfDue);
@@ -155,7 +156,7 @@ class AccessTokenCacheTest {
 
     @Test
     void rejectsAnEmptyResponse() {
-        when(authServer.requestToken(anyString(), anyString(), anyString())).thenReturn(null);
+        when(authServer.requestToken(anyString(), anyString(), anyString(), anyString())).thenReturn(null);
 
         assertThrows(IllegalStateException.class, cache::refreshIfDue);
     }
@@ -164,7 +165,7 @@ class AccessTokenCacheTest {
     void concurrentCallersWithoutATokenShareOneAuthServerCall() throws Exception {
         CountDownLatch inFlight = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(authServer.requestToken(anyString(), anyString(), anyString())).thenAnswer(invocation -> {
+        when(authServer.requestToken(anyString(), anyString(), anyString(), anyString())).thenAnswer(invocation -> {
             inFlight.countDown();
             release.await(5, TimeUnit.SECONDS);
             return new TokenResponse("t1", "Bearer", 300);
@@ -183,12 +184,12 @@ class AccessTokenCacheTest {
         } finally {
             pool.shutdownNow();
         }
-        verify(authServer, times(1)).requestToken(anyString(), anyString(), anyString());
+        verify(authServer, times(1)).requestToken(anyString(), anyString(), anyString(), anyString());
     }
 
     @Test
     void afterAFailureCallersFailFastUntilTheBackoffEnds() {
-        when(authServer.requestToken(anyString(), anyString(), anyString()))
+        when(authServer.requestToken(anyString(), anyString(), anyString(), anyString()))
                 .thenThrow(new RuntimeException("auth down"))
                 .thenReturn(new TokenResponse("t1", "Bearer", 300));
 
@@ -196,16 +197,16 @@ class AccessTokenCacheTest {
         clock.advance(Duration.ofSeconds(4));
         IllegalStateException fastFailure = assertThrows(IllegalStateException.class, cache::token);
         assertEquals("auth down", fastFailure.getCause().getMessage());
-        verify(authServer, times(1)).requestToken(anyString(), anyString(), anyString());
+        verify(authServer, times(1)).requestToken(anyString(), anyString(), anyString(), anyString());
 
         clock.advance(Duration.ofSeconds(1));
         assertEquals("t1", cache.token());
-        verify(authServer, times(2)).requestToken(anyString(), anyString(), anyString());
+        verify(authServer, times(2)).requestToken(anyString(), anyString(), anyString(), anyString());
     }
 
     @Test
     void successClearsTheBackoff() {
-        when(authServer.requestToken(anyString(), anyString(), anyString()))
+        when(authServer.requestToken(anyString(), anyString(), anyString(), anyString()))
                 .thenThrow(new RuntimeException("auth down"))
                 .thenReturn(new TokenResponse("t1", "Bearer", 300))
                 .thenThrow(new RuntimeException("auth down again"))
@@ -233,7 +234,7 @@ class AccessTokenCacheTest {
         // A late 401 for the old token must not drop the new one.
         assertFalse(cache.invalidate("t1"));
         assertEquals("t2", cache.token());
-        verify(authServer, times(2)).requestToken(anyString(), anyString(), anyString());
+        verify(authServer, times(2)).requestToken(anyString(), anyString(), anyString(), anyString());
     }
 
     @Test
@@ -256,8 +257,8 @@ class AccessTokenCacheTest {
         cache.refreshIfDue();
         cache.refreshIfDue();
 
-        verify(authServer, times(1)).requestToken(anyString(), anyString(), anyString());
-        verify(authServer, never()).requestToken("other", "client", "secret");
+        verify(authServer, times(1)).requestToken(anyString(), anyString(), anyString(), anyString());
+        verify(authServer, never()).requestToken("other", "client", "secret", "scope");
     }
 
     private void givenTokens(String first, String... next) {
@@ -265,7 +266,7 @@ class AccessTokenCacheTest {
         for (int i = 0; i < next.length; i++) {
             rest[i] = new TokenResponse(next[i], "Bearer", 300);
         }
-        when(authServer.requestToken(anyString(), anyString(), anyString()))
+        when(authServer.requestToken(anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(new TokenResponse(first, "Bearer", 300), rest);
     }
 

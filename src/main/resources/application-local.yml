@@ -31,3 +31,4 @@ api-procesor:
 auth-server:
   client-id: local-client
   client-secret: local-secret
+  scope: api-procesor.process

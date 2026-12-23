@@ -146,7 +146,8 @@ public class AccessTokenCache {
 
     private AccessToken fetch() {
         TokenResponse response = authServer.requestToken(
-                AuthServerRestClient.CLIENT_CREDENTIALS, properties.clientId(), properties.clientSecret());
+                AuthServerRestClient.CLIENT_CREDENTIALS, properties.clientId(), properties.clientSecret(),
+                properties.scope());
         if (response == null || response.accessToken() == null || response.accessToken().isBlank()) {
             throw new IllegalStateException("Auth server returned no access token");
         }
