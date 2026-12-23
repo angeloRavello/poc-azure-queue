@@ -11,7 +11,7 @@ Ningún consumidor de colas es "el mejor" en abstracto. Este es el que mejor se 
 | Azure Storage Queue, SDK oficial, sin Camel | Azure Storage Queue no tiene modo push, así que el consumidor debe hacer **polling**. |
 | Varias réplicas consumen la misma cola | Se apoya en el **visibility timeout** de Azure para los consumidores competidores, y acepta la entrega **at-least-once** (al menos una vez). |
 | 2 CPU y 1.5 GiB por pod | **Acotar** el trabajo en curso y nunca retener mensajes que todavía no se pueden procesar. |
-| El trabajo está limitado por I/O (una llamada REST, un envío a Kafka y una escritura en cola) | Bloquear en I/O dentro de un **pool acotado de hilos de plataforma**, un mensaje por hilo. |
+| El trabajo está limitado por I/O (una llamada REST y un envío a Kafka) | Bloquear en I/O dentro de un **pool acotado de hilos de plataforma**, un mensaje por hilo. |
 | El runtime es **Java 21** | **Sin hilos virtuales**: en Java 21 fijan su hilo portador dentro de `synchronized` (ver la sección 7). |
 | Los logs deben correlacionarse por mensaje | Procesar cada mensaje **de principio a fin en un solo hilo**, para que el MDC del logging siga siendo válido. |
 | Kubernetes detiene los pods en cualquier momento | **Apagado ordenado** que termina el trabajo en curso dentro de un plazo. |
@@ -21,7 +21,7 @@ Ningún consumidor de colas es "el mejor" en abstracto. Este es el que mejor se 
 - **Recibir oculta, no elimina.** `receiveMessages(n, visibilityTimeout)` devuelve hasta `n` mensajes (máximo 32) y los oculta de todos los demás consumidores durante `visibilityTimeout`. Cada mensaje recibido lleva un `popReceipt`.
 - **Eliminar necesita el popReceipt.** Un mensaje desaparece solo después de `deleteMessage(id, popReceipt)`. Si nadie lo elimina, vuelve a ser visible cuando expira el timeout, y cualquier réplica puede recibirlo.
 - **`dequeueCount` lo mantiene el servicio.** Aumenta en cada recepción, entre todas las réplicas. Eso lo convierte en un contador de intentos confiable sin estado adicional.
-- **Sin headers ni cola de mensajes fallidos (dead-letter).** Un mensaje es solo su cuerpo (hasta 64 KB) más campos del servicio. A diferencia de Service Bus, no hay manejo integrado de mensajes poison.
+- **Sin headers ni cola de mensajes fallidos (dead-letter).** Un mensaje es solo su cuerpo (hasta 64 KB) más campos del servicio. A diferencia de Service Bus, no hay manejo integrado de mensajes poison, así que lo implementa el caso de uso (sección 3.5).
 
 En conjunto, esto da **consumidores competidores sin costo**: las réplicas nunca se coordinan entre sí, y el visibility timeout asegura que un mensaje lo procese una réplica a la vez, siempre que el procesamiento termine antes del timeout.
 
@@ -36,14 +36,14 @@ En conjunto, esto da **consumidores competidores sin costo**: las réplicas nunc
 StartupEvent ──► queue01-poller (1 platform thread)    queue01-worker-N (fixed pool of `concurrency` threads)
                   loop:                                  handle(message):
                    1. reserve k permits                    open MDC(messageId)
-                   2. receive(k) from Azure                  poison? → delete
-                   3. return unused permits                  use case → delete
-                   4. submit each message ──────────────►    failure → log, keep in queue
+                   2. receive(k) from Azure                  use case → delete
+                   3. return unused permits                  failure → log, keep in queue
+                   4. submit each message ──────────────►    (the use case diverts poison to queue02)
                    5. empty? sleep(backoff)                close MDC, release permit
 ```
 
 - **Un solo poller** habla con Azure para obtener mensajes. Un único consumidor de la cola mantiene bajo el número de llamadas de recepción y hace simple la contabilidad de permisos.
-- **Un hilo worker por mensaje** ejecuta todo el flujo: caso de uso, llamada REST, envío a Kafka, publicación, eliminación. Los workers salen de un pool fijo de `worker.concurrency` hilos de plataforma. El semáforo nunca deja entrar más mensajes que hilos tiene el pool, así que la cola del pool queda vacía y ningún mensaje espera oculto en memoria.
+- **Un hilo worker por mensaje** ejecuta todo el flujo: caso de uso, llamada REST, envío a Kafka, eliminación. Los workers salen de un pool fijo de `worker.concurrency` hilos de plataforma. El semáforo nunca deja entrar más mensajes que hilos tiene el pool, así que la cola del pool queda vacía y ningún mensaje espera oculto en memoria.
 - **Un semáforo es el único control de concurrencia.** Sus permisos son los espacios de procesamiento del pod (`worker.concurrency`, por defecto 16).
 
 ## 3. Recorrido por el código
@@ -110,14 +110,14 @@ return extra + 1;
 - Después toma tantos permisos adicionales como estén libres en ese momento, hasta el tamaño del lote. Nunca espera a completar un lote, porque esperar dejaría espacios libres sin usar.
 - `wanted` respeta tres límites a la vez: el tamaño de lote configurado, el máximo de 32 de Azure y la concurrencia del pod.
 
-### 3.4 Procesar un mensaje: `handle` y `processOrDiscard`
+### 3.4 Procesar un mensaje: `handle` y `process`
 
 ```java
 private void handle(QueueMessageItem message) {
     try {
         MessageContext context = toContext(message);
         try (var ignored = MessageLogContext.open(context)) {
-            processOrDiscard(message, context);
+            process(message, context);
         }
     } catch (RuntimeException e) {
         log.errorf(e, "Cannot read message %s; it will be redelivered", message.getMessageId());
@@ -126,13 +126,9 @@ private void handle(QueueMessageItem message) {
     }
 }
 
-private void processOrDiscard(QueueMessageItem message, MessageContext context) {
+private void process(QueueMessageItem message, MessageContext context) {
     try {
-        if (context.attempt() > config.maxDeliveryAttempts()) {
-            log.errorf("Discarding poison message after %d attempts, payload=%s", ...);
-            delete(message);
-            return;
-        }
+        // Returning normally means processed or diverted to queue02: either way it is done.
         processMessageUseCase.process(context);
         delete(message);
     } catch (RuntimeException e) {
@@ -145,12 +141,12 @@ Cada capa tiene una sola responsabilidad:
 
 1. **`toContext`** convierte el `QueueMessageItem` de Azure en el record de dominio `MessageContext`. Desde este punto, la capa de aplicación nunca ve un tipo de Azure. `correlationId` es el id del mensaje, porque se mantiene igual entre reintentos y réplicas.
 2. **`MessageLogContext.open`** vincula `messageId` y `correlationId` al MDC. Cada línea de log de este mensaje, incluidas las del caso de uso, el adaptador REST y el publicador, lleva el id.
-3. **`processOrDiscard`** aplica la política de entrega: descarta los mensajes poison; en los demás casos, procesa y elimina.
+3. **`process`** llama al caso de uso y elimina el mensaje cuando este retorna. La política de reintentos y de mensajes poison no está aquí: vive en el caso de uso (ver 3.5).
 4. **`finally { permits.release(); }`** libera el espacio pase lo que pase.
 
 Los dos bloques `try` anidados son deliberados:
 
-- Un `try`-with-resources cierra su recurso **antes** de ejecutar su propio `catch`. Si la falla se capturara al mismo nivel que el MDC, el log de error se escribiría con el MDC ya limpiado, y la línea de log más importante no tendría `messageId`. Capturar dentro de `processOrDiscard` mantiene el log de error dentro del alcance del MDC.
+- Un `try`-with-resources cierra su recurso **antes** de ejecutar su propio `catch`. Si la falla se capturara al mismo nivel que el MDC, el log de error se escribiría con el MDC ya limpiado, y la línea de log más importante no tendría `messageId`. Capturar dentro de `process` mantiene el log de error dentro del alcance del MDC.
 - El `catch` externo cubre un mensaje que no se puede mapear (por ejemplo, uno sin cuerpo). Sin él, el permiso se filtraría y el pod perdería un espacio de procesamiento para siempre.
 
 **Ante una falla, a propósito no se hace nada.** El mensaje no se elimina ni se actualiza. Su visibility timeout expira, Azure lo vuelve a hacer visible con `dequeueCount + 1`, y cualquier réplica lo reintenta. Reintentar no cuesta código ni llamadas adicionales a Azure.
@@ -161,10 +157,19 @@ Los dos bloques `try` anidados son deliberados:
 |---|---|---|
 | El caso de uso tiene éxito | `delete` | Procesado una vez (salvo que falle el delete, ver trade-offs) |
 | El caso de uso lanza una excepción | Registrar en el log, conservar el mensaje | Se reintenta después de `visibilityTimeout`, posiblemente en otro pod |
-| `dequeueCount > maxDeliveryAttempts` | Registrar el payload en nivel ERROR, `delete` | Detiene el ciclo de reintentos. **El mensaje se pierde**; ver trade-offs |
 | El mensaje no se puede mapear | Registrar en el log, conservar el mensaje | Se reintenta; el espacio se libera |
 
-El caso de uso decide el éxito o la falla retornando con normalidad o lanzando una excepción. El consumidor no necesita conocer la lógica de negocio.
+El caso de uso decide el éxito o la falla retornando con normalidad o lanzando una excepción. El consumidor no necesita conocer la lógica de negocio y ya no elimina los mensajes poison: **la política de reintentos vive en `ProcessMessageService`** (`RetryPolicy`, construida desde `worker.max-delivery-attempts`, 5 por defecto), que recibe el número de entrega en `MessageContext.attempt()`:
+
+| Situación en el caso de uso | Acción | Resultado |
+|---|---|---|
+| La fila no se puede interpretar (`InvalidMessageException`) | Desviar de inmediato | El texto original va a `queue02`, el caso de uso retorna y el consumidor elimina el mensaje. Reintentar no lo arregla |
+| Cualquier otra falla, intento por debajo del límite | Lanzar excepción | El consumidor conserva el mensaje y se reentrega después de `visibilityTimeout` |
+| Cualquier otra falla en el último intento (`dequeueCount == max`) | Desviar | Igual que arriba: se guarda en `queue02` y luego se elimina de `queue01` |
+| `dequeueCount > max` | Desviar sin procesar | Cubre un mensaje cuyos intentos previos tumbaron el pod |
+| La propia `queue02` falla al desviar | Lanzar excepción | El mensaje se reentrega; no se pierde nada |
+
+Desviar significa publicar el texto original, sin cambios, en `queue02` (`FailedMessagePublisher`), para que otro flujo pueda reprocesarlo. El caso de uso devuelve un `ProcessingOutcome` (`PROCESSED` o `DIVERTED`, ver [mock-queue.es.md](mock-queue.es.md)); el consumidor lo ignora y elimina en ambos casos.
 
 ### 3.6 Apagado: `onStop`
 
@@ -213,7 +218,7 @@ El worker no expone ninguna API HTTP, así que `quarkus.http.host-enabled=false`
 
 ## 4. Casos cubiertos
 
-Cada caso está verificado en `AzureQueueConsumerTest` (21 pruebas) y `QueueConsumerHealthCheckTest`, con 100% de cobertura de instrucciones, líneas, ramas y métodos.
+Cada caso está verificado en `AzureQueueConsumerTest` (20 pruebas) y `QueueConsumerHealthCheckTest`, con 100% de cobertura de instrucciones, líneas, ramas y métodos.
 
 | Caso | Comportamiento | Prueba |
 |---|---|---|
@@ -222,8 +227,7 @@ Cada caso está verificado en `AzureQueueConsumerTest` (21 pruebas) y `QueueCons
 | Hilos worker | Los mensajes corren en hilos de plataforma con nombre, nunca en hilos virtuales | `processesMessagesOnPlatformThreads` |
 | Correlación de logs ante una falla | `messageId` sigue en el MDC cuando se registra el error | `failureIsLoggedWithMessageIdInMdc` |
 | Falla el caso de uso | El mensaje se conserva para reintento; su espacio se libera | `keepsMessageWhenProcessingFailsAndReleasesItsSlot` |
-| Mensaje poison | Se elimina sin llamar al caso de uso | `discardsPoisonMessageWithoutProcessingIt` |
-| Último intento permitido | Aún se procesa (`dequeueCount == max`) | `processesMessageOnLastAllowedAttempt` |
+| Cualquier número de entrega | Siempre se delega al caso de uso, que es dueño del límite de reintentos | `delegatesEveryDeliveryToTheUseCaseWhateverItsCount` |
 | Mensaje ilegible | Se conserva para reintento; el espacio se libera; se procesa el siguiente mensaje | `unreadableMessageIsLeftInQueueAndReleasesItsSlot` |
 | Azure no disponible | Se registra el error, backoff, el polling se reanuda | `keepsPollingAfterReceiveFailure` |
 | Tamaño de lote por encima del límite de Azure | Las solicitudes se limitan a 32 | `neverRequestsMoreThanAzureBatchLimit` |
@@ -259,9 +263,9 @@ Son compromisos deliberados o brechas conocidas. Cada uno indica qué lo cambiar
 |---|---|---|
 | **Latencia del polling** | Un mensaje que llega mientras la cola está vacía espera hasta `emptyQueueBackoff` (2 s). | Reducir el backoff (más llamadas a Azure) o usar backoff exponencial (ver la fila siguiente). |
 | **Costo del polling** | Azure cobra por operación. Un pod inactivo hace unas 43,200 llamadas de recepción por día con un backoff de 2 s, multiplicadas por el número de réplicas. | Backoff exponencial en recepciones vacías, por ejemplo de 1 s hasta 30 s, reiniciado con el primer mensaje. |
-| **Los mensajes poison se eliminan** | Después de `maxDeliveryAttempts` el payload sobrevive solo en una línea de log de nivel ERROR. | Moverlos a una cola `queue01-poison` dentro de un envelope (payload, intentos, último error, timestamp) antes de eliminarlos. |
+| **Los mensajes poison se desvían, sin contexto** | Después de `maxDeliveryAttempts` (o de inmediato, si la fila no se puede interpretar) el caso de uso guarda el texto original en `queue02` y el consumidor lo elimina de `queue01`. No se pierde nada, pero `queue02` guarda solo el texto crudo: el motivo está en el log de la aplicación, no en la cola. | Si el otro flujo lo necesita, envolver el texto en un envelope (intentos, último error, timestamp). La idea anterior de `queue01-poison` queda reemplazada por `queue02`. |
 | **Visibility timeout fijo** | Si el procesamiento tarda más que `visibilityTimeout`, el mensaje reaparece mientras aún se está procesando, y otra réplica lo procesa en paralelo. | Mantener `visibilityTimeout` por encima de los timeouts REST más el tiempo de publicación (ahora 60 s frente a 12 s de timeouts REST). Para trabajo largo, extender la visibilidad con `updateMessage` mientras se procesa. |
-| **At-least-once, no exactly-once** | Son posibles los duplicados: un timeout como el anterior, o un `delete` fallido tras una publicación exitosa, que envía el registro a Kafka y publica en `queue02` dos veces. | Hacer idempotente el procesamiento downstream, por ejemplo deduplicando por el `messageId` original. Una cola no puede ofrecer exactly-once por sí sola. |
+| **At-least-once, no exactly-once** | Son posibles los duplicados: un timeout como el anterior, o un `delete` fallido tras un envío exitoso a Kafka, que envía el registro a Kafka dos veces. | Hacer idempotente el procesamiento downstream, por ejemplo deduplicando por el `messageId` original. Una cola no puede ofrecer exactly-once por sí sola. |
 | **Sin orden** | Los mensajes se procesan en paralelo y los reintentos regresan más tarde. | Azure Storage Queue no garantiza orden de todos modos. Si el orden importa, usar sesiones de Service Bus o particiones de Kafka. |
 | **Reintentos inmediatos** | Un mensaje fallido se reintenta en cuanto expira su visibility timeout. No hay una demora creciente entre intentos. | Ante una falla, llamar a `updateMessage` con un visibility timeout que crezca con `dequeueCount`. |
 | **Un poller por cola** | Una sola llamada de recepción por ciclo limita el throughput de un pod a unos 32 mensajes por viaje de ida y vuelta. | Suficiente para esta carga. Para más throughput, escalar réplicas (por ejemplo con KEDA según el largo de la cola) antes de agregar pollers. |

@@ -2,7 +2,7 @@
 
 > Spanish version: [mock-queue.es.md](mock-queue.es.md)
 
-The `mock-queue` profile replaces both queues with an HTTP endpoint. You send the message content with a `POST`, the worker runs the normal flow (API Procesor, Kafka mock) and the response is what would have been published to `queue02`. Nothing connects to Azure, so you need neither Azurite nor a storage account.
+The `mock-queue` profile replaces both queues with an HTTP endpoint. You send the message content with a `POST`, the worker runs the normal flow (API Procesor, Kafka mock) and the response is the outcome: the Kafka event, or the reason the message was diverted to `queue02`. Nothing connects to Azure, so you need neither Azurite nor a storage account.
 
 ## 1. What changes
 
@@ -10,7 +10,7 @@ The `mock-queue` profile replaces both queues with an HTTP endpoint. You send th
 | ----------------------------------------------------------- | ------------------- | ------------------------------------------------------------------ |
 | `AzureQueueConsumer` (polls `queue01`)                      | On                  | Not built                                                          |
 | Health checks `queue01-poller` and `queue01-consumer`       | On                  | Not built (only `api-procesor-token` remains)                      |
-| `queue02` publisher                                         | `AzureQueueMessagePublisher` | `MockQueueMessagePublisher`: logs the payload and returns it to the caller |
+| `queue02` (failed-message) publisher                        | `AzureQueueFailedMessagePublisher` | `MockQueueFailedMessagePublisher`: logs only the length of the original text, stores nothing |
 | Main HTTP server                                            | Off                 | On, port `8090`, with `POST /mock-queue/queue01/messages`          |
 | `ProcessMessageUseCase`, API Procesor client, Kafka mock    | Same                | Same                                                               |
 
@@ -54,7 +54,7 @@ The log shows `Profiles mock-queue,local activated` and `Listening on: http://lo
 
 ## 3. Send a message
 
-The request body is the message content, exactly what you would put in `queue01`. Optional inputs:
+The request body is the message content, exactly what you would put in `queue01`: one row of fields separated by `|`. The first three are `customerId`, `documentNumber` and `cardNumber`; extra trailing fields are ignored. Optional inputs:
 
 | Input              | Where        | Default                     | Meaning                                                |
 | ------------------ | ------------ | --------------------------- | ------------------------------------------------------ |
@@ -65,13 +65,13 @@ The request body is the message content, exactly what you would put in `queue01`
 Git Bash:
 
 ```shell
-curl -i -X POST "http://localhost:8090/mock-queue/queue01/messages?attempt=1" -H 'Content-Type: application/json' -H 'X-Correlation-Id: my-correlation' -d '{"name":"world"}'
+curl -i -X POST "http://localhost:8090/mock-queue/queue01/messages?attempt=1" -H 'Content-Type: text/plain' -H 'X-Correlation-Id: my-correlation' -d 'CUST-001|12345678|4111111111111111'
 ```
 
 cmd:
 
 ```shell
-curl -i -X POST "http://localhost:8090/mock-queue/queue01/messages?attempt=1" -H "Content-Type: application/json" -H "X-Correlation-Id: my-correlation" -d "{\"name\":\"world\"}"
+curl -i -X POST "http://localhost:8090/mock-queue/queue01/messages?attempt=1" -H "Content-Type: text/plain" -H "X-Correlation-Id: my-correlation" -d "CUST-001|12345678|4111111111111111"
 ```
 
 Response:
@@ -81,26 +81,44 @@ HTTP/1.1 200 OK
 X-Correlation-Id: my-correlation
 X-Message-Id: b8f7470f-b774-49e0-933b-318c389ec37e
 
-{"processId":"b8f7470f-b774-49e0-933b-318c389ec37e","status":"PROCESSED","message":"hello world"}
+{"status":"PROCESSED","event":{"processId":"b8f7470f-b774-49e0-933b-318c389ec37e","status":"PROCESSED","message":"hello world","customerId":"CUST-001","encryptedDocumentNumber":"v1:...","encryptedCardNumber":"v1:...","enqueuedAt":"..."},"reason":null}
 ```
+
+The encrypted fields change on every call (random IV). A row that cannot be processed returns `200` too, with `DIVERTED` and the reason: the original text would have gone to `queue02`.
+
+```shell
+# Git Bash: a row with only two fields
+curl -s -X POST "http://localhost:8090/mock-queue/queue01/messages" -H 'Content-Type: text/plain' -d 'CUST-001|12345678'
+```
+
+```shell
+:: cmd
+curl -s -X POST "http://localhost:8090/mock-queue/queue01/messages" -H "Content-Type: text/plain" -d "CUST-001|12345678"
+```
+
+```
+{"status":"DIVERTED","event":null,"reason":"invalid message: expected at least 3 fields separated by '|', found 2"}
+```
+
+`attempt` above `worker.max-delivery-attempts` (default 5) also diverts the message without processing it, for example `?attempt=6`.
 
 | Status | When                                                   | Body                                   |
 | ------ | ------------------------------------------------------ | -------------------------------------- |
-| `200`  | The flow finished                                      | The payload that would go to `queue02` |
+| `200`  | The flow finished, or the message was diverted         | `{"status":"PROCESSED\|DIVERTED","event":...,"reason":...}` |
 | `400`  | Empty body or `attempt` below 1                        | `{"messageId":null,"error":"..."}`     |
-| `500`  | The flow failed (API Procesor, auth server, Kafka...)  | `{"messageId":"...","error":"..."}`    |
+| `500`  | A failure the real queue would redeliver (API Procesor, auth server, Kafka...) before the last attempt | `{"messageId":"...","error":"..."}` |
 
 The log lines carry `messageId` and `correlationId` in the MDC, as with a queued message:
 
 ```
 [messageId=b8f7470f-...] [mock] Message received on queue01 (attempt 1)
 [messageId=b8f7470f-...] [mock] Kafka record sent to topic processed-records, key my-correlation: {...}
-[messageId=b8f7470f-...] [mock] Message published to queue02: {...}
+[messageId=b8f7470f-...] Message processed with status PROCESSED and sent to Kafka
 ```
 
 ## 4. Differences from the real queue
 
-- **No redelivery.** A failure is returned as `500`. Send the message again, with a higher `attempt` if you want to imitate a retry.
+- **No redelivery.** A failure that the queue would redeliver is returned as `500`. Send the message again, with a higher `attempt` if you want to imitate a retry; on the last attempt (`attempt` equal to `worker.max-delivery-attempts`) the message is diverted instead.
 - **No concurrency cap.** Each request runs on a Quarkus worker thread, outside the `worker.concurrency` semaphore. Use the real consumer for load tests ([load-testing.md](load-testing.md)).
 - **Synchronous.** The response waits for the whole flow, so its time is the flow's time.
-- **Unique message ids.** The response is matched to the published payload by message id. Two concurrent requests with the same `X-Message-Id` can get each other's result.
+- **Nothing is stored in `queue02`.** The diverted original text is not kept anywhere: the log shows only its length, because the text may hold sensitive data. Use Azurite ([local-azurite.md](local-azurite.md)) to see what lands in `queue02`.

@@ -10,7 +10,7 @@ The method in one sentence: **measure one pod, compute its throughput with Littl
 
 ## 1. Why this workload scales on concurrency, not CPU
 
-Each message spends almost all its time **waiting**: on API Procesor, on the publish to `queue02`, and on the delete in `queue01`. The CPU work per message (JSON, TLS, logging) is a few milliseconds.
+Each message spends almost all its time **waiting**: on API Procesor, on the Kafka send, and on the delete in `queue01`. A publish to `queue02` happens only for failed messages. The CPU work per message (JSON, TLS, logging) is a few milliseconds.
 
 Two consequences drive everything below:
 
@@ -33,7 +33,7 @@ Applied to one pod, with `L = worker.concurrency` messages in flight at all time
 C_pod = concurrency / W          (messages per second)
 ```
 
-- `W`: average end-to-end processing time of one message (REST call + publish + delete), measured under load.
+- `W`: average end-to-end processing time of one message (REST call + Kafka send + delete), measured under load.
 - `C_pod`: maximum throughput of one pod, as long as nothing else saturates first.
 
 ### 2.2 What else can saturate first
@@ -63,6 +63,8 @@ The numbers below are **assumptions for illustration**. Replace them with measur
 | **t_cpu** | **5 ms of CPU per message** |
 | Pod | 2 CPUs |
 
+Note: the `queue02` publish in this table predates the failed-message flow. `queue02` now receives only failed messages, so on the success path that 20 ms is replaced by the Kafka send (a mock today, a broker acknowledgment later). The numbers are left as an illustration.
+
 | `concurrency` | `C_pod` = concurrency / 0.150 s | CPU used = C_pod × 5 ms | CPU utilization on 2 cores |
 |---|---|---|---|
 | 16 (default) | 107 msg/s | 0.53 cores | 27% |
@@ -82,7 +84,7 @@ Estimates are a starting point. Real values for `W` and `t_cpu` come from a load
 The worker does not publish metrics yet. Before load testing, add `quarkus-micrometer-registry-prometheus` and record:
 
 - A timer for the processing time of each message (`W`, with p50, p95 and p99).
-- Counters for processed, failed and discarded (poison) messages.
+- Counters for processed, failed and diverted (to `queue02`) messages.
 - A gauge for in-flight messages (`concurrency - permits.availablePermits()`).
 
 Also watch the pod's CPU and memory usage (from Kubernetes metrics) and the queue length (from Azure Monitor or KEDA).
@@ -138,7 +140,7 @@ max_replicas = floor( min(queue_limit, api_limit) / C_pod )
 ```
 
 - `queue_limit`: the messages per second one queue can move. Azure's target is 2,000 per second per queue, but count it in **operations**: every put, receive and delete is a request to the same queue. On `queue01` each message costs about 2 operations (put + delete + 1/32 of a receive) when it is loaded and consumed at the same time, so the usable rate is about **1,000 msg/s**; if the queue is loaded first, about 1,000 to 1,900 msg/s while draining. Section 7 works through it.
-- The storage account accepts about 20,000 requests per second across all its queues, including the puts on `queue02`.
+- The storage account accepts about 20,000 requests per second across all its queues, including the puts on `queue02` (now only for failed messages).
 - `api_limit`: how many requests per second API Procesor accepts.
 
 Example: with `C_pod = 213` and an API that accepts 1,000 req/s, `floor(1000 / 213) = 4`. A fifth replica would only produce errors and retries.
@@ -355,7 +357,7 @@ The queue, not the API, is the tighter limit when both sides run at the same tim
 | **Concurrent and balanced (recommended)** | 800 msg/s, capped | 750 msg/s, capped | about **22 min** | None while both caps hold |
 | **Concurrent without caps** | As fast as possible | As fast as possible | Unpredictable | 503 from Azure, 429 from the API, retries, lost time |
 
-The balanced numbers: the producer finishes after `1,000,000 / 800 = 1,250 s` (about 21 min). By then the worker has processed `750 × 1,250 = 937,500` messages, and the remaining 62,500 take another 83 s. `queue01` peaks at `800 + 750 × 1.03 ≈ 1,573` operations per second, below the 1,600 budget. The storage account adds the 750 puts per second on `queue02`, about 2,300 requests per second in total, far below 20,000.
+The balanced numbers: the producer finishes after `1,000,000 / 800 = 1,250 s` (about 21 min). By then the worker has processed `750 × 1,250 = 937,500` messages, and the remaining 62,500 take another 83 s. `queue01` peaks at `800 + 750 × 1.03 ≈ 1,573` operations per second, below the 1,600 budget. The storage account adds the 750 puts per second on `queue02`, about 2,300 requests per second in total, far below 20,000. These numbers were computed when every message was published to `queue02`; it now receives only failed messages, so the real load is lower.
 
 The balanced strategy already runs the worker at its API cap of 750 msg/s for the whole job, so its 22 minutes are the best possible at that margin. The theoretical floor is `1,000,000 / 1,000 = 16.7 min`, set by the API itself; section 7.7 covers how to get closer.
 
@@ -400,10 +402,10 @@ Even with caps, a limit can be hit, for example if another client shares the API
 | Event | Current behavior | Cost | Improvement |
 |---|---|---|---|
 | `503` from Azure | The SDK retries with exponential backoff | Seconds of delay per affected call | Caps from 7.5; spread queues over storage accounts if other workloads share one |
-| `429` from the API | Counted as a failure. The message waits the full visibility timeout (60 s) and comes back with a higher `dequeueCount` | One more receive and delete, 60 s of delay. **After 5 attempts the message is discarded as poison** | Handle `429` apart: make it visible again after the `Retry-After` delay with `updateMessage`, and raise `max-delivery-attempts` for this job |
+| `429` from the API | Counted as a failure. The message waits the full visibility timeout (60 s) and comes back with a higher `dequeueCount` | One more receive and delete, 60 s of delay. **After 5 attempts the message is diverted to `queue02`** | Handle `429` apart: make it visible again after the `Retry-After` delay with `updateMessage`, and raise `max-delivery-attempts` for this job |
 | Nearly empty queue | Small receives | More operations per message | Keep the producer slightly ahead (7.2) |
 
-The poison rule is the dangerous one: with sustained `429` responses, valid records reach 5 attempts and are lost. That is one more reason the rate limiter is required before running this job.
+The diversion rule is the dangerous one: with sustained `429` responses, valid records reach 5 attempts and are diverted to `queue02` instead of being processed (the text is kept, but another flow has to reprocess it). That is one more reason the rate limiter is required before running this job.
 
 ### 7.7 Getting closer to the 16.7-minute floor
 

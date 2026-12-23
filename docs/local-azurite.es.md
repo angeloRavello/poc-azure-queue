@@ -197,6 +197,7 @@ QUEUE01_NAME=queue01
 QUEUE01_CONNECTION_STRING=UseDevelopmentStorage=true
 QUEUE02_NAME=queue02
 QUEUE02_CONNECTION_STRING=UseDevelopmentStorage=true
+ENCRYPTION_KEY=<base64 of 32 bytes, e.g. from: openssl rand -base64 32>
 ```
 
 ## Ejecutar y probar el flujo
@@ -213,14 +214,16 @@ ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev -Dquarkus.profile=local
 
 El perfil `local` también inicia stubs de WireMock de API Procesor y del servidor de autenticación en el puerto 8089, así que no se necesita ningún otro servicio.
 
-Envía un mensaje a `queue01` y lee el resultado de `queue02` (funciona en cmd y Git Bash):
+Envía una fila válida a `queue01`, haz `peek` de `queue02`, luego envía una fila inválida (dos campos en lugar de tres) y haz `peek` otra vez (funciona en cmd y Git Bash; los campos se separan con `|`):
 
 ```shell
-az storage message put -q queue01 --content "{\"name\":\"world\"}" --only-show-errors
+az storage message put -q queue01 --content "CUST-001|12345678|4111111111111111" --only-show-errors
+az storage message peek -q queue02 --only-show-errors --query "[].content" -o tsv
+az storage message put -q queue01 --content "CUST-001|12345678" --only-show-errors
 az storage message peek -q queue02 --only-show-errors --query "[].content" -o tsv
 ```
 
-La aplicación registra `Message processed and forwarded`, y el segundo comando imprime el resultado: `{"processId":"<messageId>","status":"PROCESSED","message":"hello world"}`. El log también muestra la línea `[mock] Kafka record sent to topic ...`. Consulta [api-procesor-client.es.md](api-procesor-client.es.md).
+Con la fila válida la aplicación registra `Message processed with status PROCESSED and sent to Kafka` y la línea `[mock] Kafka record sent to topic ...`, con los números de documento y de tarjeta cifrados; `queue02` sigue vacía, así que el primer `peek` no imprime nada. La fila inválida se desvía: la aplicación registra `Message diverted to the failed-message queue: invalid message: ...` y el último `peek` imprime `CUST-001|12345678`, el texto original sin cambios. `queue02` solo recibe mensajes fallidos. Consulta [api-procesor-client.es.md](api-procesor-client.es.md).
 
 ## Clientes
 
@@ -267,8 +270,8 @@ Los comandos usan comillas dobles, que funcionan tanto en cmd como en Bash. En P
 
 | Tarea | Comando |
 |---|---|
-| Enviar un mensaje | `az storage message put -q queue01 --content "{\"name\":\"world\"}" --only-show-errors` |
-| Enviar un mensaje que permanece oculto 30 s y expira en 1 h | `az storage message put -q queue01 --content "{\"name\":\"later\"}" --visibility-timeout 30 --time-to-live 3600 --only-show-errors` |
+| Enviar un mensaje | `az storage message put -q queue01 --content "CUST-001\|12345678\|4111111111111111" --only-show-errors` |
+| Enviar un mensaje que permanece oculto 30 s y expira en 1 h | `az storage message put -q queue01 --content "CUST-002\|87654321\|4111111111111111" --visibility-timeout 30 --time-to-live 3600 --only-show-errors` |
 | Ver hasta 32 mensajes visibles sin consumirlos | `az storage message peek -q queue01 --num-messages 32 --only-show-errors --query "[].{id:id,dequeueCount:dequeueCount,content:content}" -o table` |
 | Contar mensajes visibles (máximo 32) | `az storage message peek -q queue01 --num-messages 32 --only-show-errors --query "length(@)" -o tsv` |
 | Recibir un mensaje y ocultarlo 60 s (lo que hace el consumidor) | `az storage message get -q queue01 --visibility-timeout 60 --only-show-errors -o json` |

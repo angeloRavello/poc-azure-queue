@@ -197,6 +197,7 @@ QUEUE01_NAME=queue01
 QUEUE01_CONNECTION_STRING=UseDevelopmentStorage=true
 QUEUE02_NAME=queue02
 QUEUE02_CONNECTION_STRING=UseDevelopmentStorage=true
+ENCRYPTION_KEY=<base64 of 32 bytes, e.g. from: openssl rand -base64 32>
 ```
 
 ## Run and try the flow
@@ -213,14 +214,16 @@ ENABLE_MAVEN_LOCAL_PROFILE=true mvn quarkus:dev -Dquarkus.profile=local
 
 The `local` profile also starts WireMock stubs of API Procesor and the auth server on port 8089, so no other service is needed.
 
-Send a message to `queue01` and read the result from `queue02` (works in cmd and Git Bash):
+Send a valid row to `queue01`, peek `queue02`, then send an invalid row (two fields instead of three) and peek again (works in cmd and Git Bash; the fields are separated by `|`):
 
 ```shell
-az storage message put -q queue01 --content "{\"name\":\"world\"}" --only-show-errors
+az storage message put -q queue01 --content "CUST-001|12345678|4111111111111111" --only-show-errors
+az storage message peek -q queue02 --only-show-errors --query "[].content" -o tsv
+az storage message put -q queue01 --content "CUST-001|12345678" --only-show-errors
 az storage message peek -q queue02 --only-show-errors --query "[].content" -o tsv
 ```
 
-The application logs `Message processed and forwarded`, and the second command prints the result: `{"processId":"<messageId>","status":"PROCESSED","message":"hello world"}`. The log also shows the `[mock] Kafka record sent to topic ...` line. See [api-procesor-client.md](api-procesor-client.md).
+For the valid row the application logs `Message processed with status PROCESSED and sent to Kafka` and the `[mock] Kafka record sent to topic ...` line, with the document and card numbers encrypted; `queue02` stays empty, so the first `peek` prints nothing. The invalid row is diverted: the application logs `Message diverted to the failed-message queue: invalid message: ...` and the last `peek` prints `CUST-001|12345678`, the original text unchanged. `queue02` only receives failed messages. See [api-procesor-client.md](api-procesor-client.md).
 
 ## Clients
 
@@ -267,8 +270,8 @@ The commands use double quotes, which work in both cmd and Bash. In PowerShell, 
 
 | Task | Command |
 |---|---|
-| Send a message | `az storage message put -q queue01 --content "{\"name\":\"world\"}" --only-show-errors` |
-| Send a message that stays hidden for 30 s and expires in 1 h | `az storage message put -q queue01 --content "{\"name\":\"later\"}" --visibility-timeout 30 --time-to-live 3600 --only-show-errors` |
+| Send a message | `az storage message put -q queue01 --content "CUST-001\|12345678\|4111111111111111" --only-show-errors` |
+| Send a message that stays hidden for 30 s and expires in 1 h | `az storage message put -q queue01 --content "CUST-002\|87654321\|4111111111111111" --visibility-timeout 30 --time-to-live 3600 --only-show-errors` |
 | Look at up to 32 visible messages without consuming them | `az storage message peek -q queue01 --num-messages 32 --only-show-errors --query "[].{id:id,dequeueCount:dequeueCount,content:content}" -o table` |
 | Count visible messages (maximum 32) | `az storage message peek -q queue01 --num-messages 32 --only-show-errors --query "length(@)" -o tsv` |
 | Receive a message and hide it for 60 s (what the consumer does) | `az storage message get -q queue01 --visibility-timeout 60 --only-show-errors -o json` |

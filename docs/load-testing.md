@@ -65,19 +65,19 @@ The SAS grants `r` (read the queue length), `a` (add messages) and `p` (process)
 
 ### 3.3 Load the backlog
 
-Load the messages **before** starting the application, so the test starts with a full queue. One `curl` process sends them in parallel: `[1-5000]` repeats the request 5,000 times through URL globbing, and `-Z` runs up to 50 at a time. The `n` query parameter only feeds the globbing; Azure ignores it.
+Load the messages **before** starting the application, so the test starts with a full queue. Every message is the same valid row, `CUST-001|12345678|4111111111111111` (fields separated by `|`): a message that is not a row of at least three fields is diverted to `queue02` instead of going through the API Procesor stub, and the test would measure the wrong path. One `curl` process sends them in parallel: `[1-5000]` repeats the request 5,000 times through URL globbing, and `-Z` runs up to 50 at a time. The `n` query parameter only feeds the globbing; Azure ignores it.
 
 cmd:
 
 ```bat
-curl -s -Z --parallel-max 50 -X POST -d "<QueueMessage><MessageText>{\"name\":\"world\"}</MessageText></QueueMessage>" "%Q%/messages?%SAS%&n=[1-5000]" > NUL
+curl -s -Z --parallel-max 50 -X POST -d "<QueueMessage><MessageText>CUST-001|12345678|4111111111111111</MessageText></QueueMessage>" "%Q%/messages?%SAS%&n=[1-5000]" > NUL
 curl -sI "%Q%?comp=metadata&%SAS%" | findstr /i approximate
 ```
 
 Git Bash:
 
 ```bash
-curl -s -Z --parallel-max 50 -X POST -d '<QueueMessage><MessageText>{"name":"world"}</MessageText></QueueMessage>' "$Q/messages?$SAS&n=[1-5000]" > /dev/null
+curl -s -Z --parallel-max 50 -X POST -d '<QueueMessage><MessageText>CUST-001|12345678|4111111111111111</MessageText></QueueMessage>' "$Q/messages?$SAS&n=[1-5000]" > /dev/null
 curl -sI "$Q?comp=metadata&$SAS" | grep -i approximate
 ```
 
@@ -171,7 +171,7 @@ One run on a Windows laptop: Azurite in memory, application in `quarkus:dev`, st
 How to read it:
 
 - **The worker behaves as designed** up to the point where its dependencies saturate: throughput follows Little's law, failures are retried, nothing is lost.
-- **Locally, about 40 msg/s is the ceiling**, and it belongs to Azurite. Azurite is a single Node.js process, and every message costs it at least three operations: the receive, the publish to `queue02` and the delete.
+- **Locally, about 40 msg/s is the ceiling**, and it belongs to Azurite. Azurite is a single Node.js process, and every message costs it at least two operations: the receive and the delete. The ceiling was measured when each message also cost a publish to `queue02`; that put now happens only for failed messages, so the real ceiling may be somewhat higher.
 - **The worker barely used CPU.** At 38 msg/s the application took about 4% of one core, so CPU work per message is around 1 ms. That supports the I/O-bound assumption in [capacity-planning.md](capacity-planning.md), but measure it again in a pod: dev mode is not production.
 
 ## 7. One million messages

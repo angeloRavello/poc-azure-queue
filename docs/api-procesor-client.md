@@ -2,7 +2,7 @@
 
 > Spanish version: [api-procesor-client.es.md](api-procesor-client.es.md)
 
-For every message, the use case calls API Procesor (`POST`, Bearer token), sends the result to Kafka (a mock for now) and publishes it to `queue02`. This document explains how the REST client is generated, where each header comes from, how the Bearer token is shared by all worker threads, and how to try the flow locally.
+For every message, the use case parses the row into a record (customer id, document number, card number), calls API Procesor (`POST`, Bearer token) with it, and sends the result to Kafka (a mock for now) with the sensitive fields encrypted. A message that cannot be processed goes to `queue02`. This document explains how the REST client is generated, where each header comes from, how the Bearer token is shared by all worker threads, and how to try the flow locally.
 
 ## 1. Generating the client
 
@@ -16,7 +16,7 @@ The client is not written by hand. It is generated at build time from the OpenAP
 | Output           | `target/generated-sources/open-api/pe/aravello/infrastructure/rest/apiprocesor/generated/`                                                    |
 | Generated types  | `api/ProcessesApi`, `api/auth/CompositeAuthenticationProvider`, `model/ProcessRequest`, `model/ProcessResponse`, `model/ErrorResponse`        |
 
-The contract defines `POST /api/v1/processes/{processId}?attempt=N`, a body `ProcessRequest` (`payload` required, `enqueuedAt`), a response `ProcessResponse` (`processId`, `status` `PROCESSED` or `REJECTED`, `message`), the errors 400, 401, 429 and 500, the `bearerAuth` security scheme and three header parameters: `X-Correlation-Id`, `X-Channel-Id` and `X-Request-Id` (uuid).
+The contract defines `POST /api/v1/processes/{processId}?attempt=N`, a body `ProcessRequest` (`customerId`, `documentNumber` and `cardNumber` required, `enqueuedAt`), a response `ProcessResponse` (`processId`, `status` `PROCESSED` or `REJECTED`, `message`), the errors 400, 401, 429 and 500, the `bearerAuth` security scheme and three header parameters: `X-Correlation-Id`, `X-Channel-Id` and `X-Request-Id` (uuid).
 
 The codegen configuration in `application.yml`:
 
@@ -114,7 +114,7 @@ The stubs live in `src/test/resources/wiremock/mappings/`. The load profile has 
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `auth-token.json`                  | Accepts query params client id `local-client`, secret `local-secret` and scope `api-procesor.process`; returns a `local-<random>` token with `expires_in` 300                                                    |
 | `auth-token-invalid-client.json`   | Priority 10 fallback: `401 invalid_client`                                                                                                                            |
-| `api-procesor-create-process.json` | Requires the Bearer token, the `attempt` query param, the three headers, `X-Source-System: poc-azure-queue` and `$.payload`; returns `processId` equal to the path id |
+| `api-procesor-create-process.json` | Requires the Bearer token, the `attempt` query param, the three headers, `X-Source-System: poc-azure-queue` and the body fields `$.customerId`, `$.documentNumber` and `$.cardNumber`; returns `processId` equal to the path id |
 | `api-procesor-unauthorized.json`   | Priority 10 fallback: `401`                                                                                                                                           |
 
 `application-local.yml` points both API Procesor and the auth server to `http://localhost:8089`, with channel id `WORKER`.
@@ -136,14 +136,14 @@ The readiness check `api-procesor-token` (`AccessTokenReadinessCheck`) is `DOWN`
 Start Azurite and the application as in [local-azurite.md](local-azurite.md), then, with `AZURE_STORAGE_CONNECTION_STRING` set (works in cmd and Git Bash):
 
 ```shell
-az storage message put -q queue01 --content "{\"name\":\"world\"}" --only-show-errors
+az storage message put -q queue01 --content "CUST-001|12345678|4111111111111111" --only-show-errors
 az storage message peek -q queue02 --only-show-errors --query "[].content" -o tsv
 ```
 
-The application log shows the mock Kafka line:
+The application log shows the mock Kafka line, with the document and card numbers encrypted (`v1:` plus Base64):
 
 ```
-[mock] Kafka record sent to topic processed-records, key <correlationId>: {"processId":"<messageId>","status":"PROCESSED","message":"hello world"}
+[mock] Kafka record sent to topic processed-records, key <correlationId>: {"processId":"<messageId>","status":"PROCESSED","message":"hello world","customerId":"CUST-001","encryptedDocumentNumber":"v1:...","encryptedCardNumber":"v1:...",...}
 ```
 
-The `peek` command prints the same JSON from `queue02`. Send 20 messages at once and the WireMock request journal shows a single token request.
+The `peek` command prints nothing: on success `queue02` receives nothing. Put an invalid row such as `CUST-001|12345678` (two fields) and `peek` prints it unchanged, because it was diverted to `queue02`. Send 20 valid rows at once and the WireMock request journal shows a single token request.

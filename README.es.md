@@ -6,10 +6,12 @@ Prueba de concepto y estructura de referencia para un worker asíncrono con Quar
 
 El worker es un daemon (no expone ninguna API HTTP). Por cada mensaje de `queue01`:
 
-1. Llama a API Procesor (`POST /api/v1/processes/{processId}` con body, query param, headers y un token Bearer).
-2. Envía el resultado a Kafka (por ahora, un adaptador mock que solo registra logs).
-3. Publica el resultado en `queue02`.
-4. Elimina el mensaje original de `queue01`, solo después de que la publicación tenga éxito.
+1. Interpreta el mensaje, una sola fila de campos separados por `|`, como un registro (id de cliente, número de documento, número de tarjeta). Los campos extra al final se ignoran.
+2. Llama a API Procesor (`POST /api/v1/processes/{processId}` con el registro como body, query param, headers y un token Bearer).
+3. Arma el evento y lo envía a Kafka (por ahora, un adaptador mock que solo registra logs). Antes se cifran el número de documento y el de tarjeta (AES-256-GCM); el evento nunca los lleva en texto plano. Cada valor es `v1:` + Base64(IV de 12 bytes + texto cifrado + tag de 16 bytes), con el nombre del campo (`documentNumber`, `cardNumber`) como datos autenticados adicionales (AAD): un consumidor descifra con la clave y ese mismo nombre de campo, y un valor movido a otro campo no se puede descifrar.
+4. Elimina el mensaje original de `queue01`, solo después de enviar el evento.
+
+`queue02` es la cola de mensajes fallidos: cuando un mensaje no se puede procesar (una fila que no se puede interpretar, de inmediato; cualquier otro fallo, tras `WORKER_MAX_DELIVERY_ATTEMPTS` entregas), su texto original se guarda ahí sin cambios para que otro flujo lo atienda. Si todo sale bien, no se escribe nada en `queue02`. El flujo que lee `queue02` debe ser idempotente: un mensaje puede llegar ahí después de haber llegado a API Procesor o a Kafka (por ejemplo, Kafka falló en el último intento, o el borrado falló tras un éxito y la reentrega supera el límite).
 
 El cliente REST se genera a partir de un contrato OpenAPI, y un token Bearer por pod se renueva en segundo plano. Consulta [docs/api-procesor-client.es.md](docs/api-procesor-client.es.md).
 
@@ -75,19 +77,20 @@ Sin él, selecciona el perfil de Quarkus manualmente:
 mvn quarkus:dev -Dquarkus.profile=local
 ```
 
-**4. Prueba el flujo** en la terminal donde está definida `AZURE_STORAGE_CONNECTION_STRING`:
+**4. Prueba el flujo** en la terminal donde está definida `AZURE_STORAGE_CONNECTION_STRING`. Un mensaje es una fila con los campos separados por `|`: la primera es válida, la segunda tiene solo dos campos. Usa comillas dobles (cmd no tiene comillas simples):
 
 ```bat
-az storage message put -q queue01 --content "{\"name\":\"world\"}" --only-show-errors
+az storage message put -q queue01 --content "CUST-001|12345678|4111111111111111" --only-show-errors
+az storage message put -q queue01 --content "CUST-001|12345678" --only-show-errors
 az storage message peek -q queue02 --only-show-errors --query "[].content" -o tsv
 ```
 
-El segundo comando imprime `{"processId":"<messageId>","status":"PROCESSED","message":"hello world"}`. El log de la aplicación muestra cada paso con el mismo `messageId`, incluido el mock de Kafka:
+El último comando imprime `CUST-001|12345678`: la fila inválida llegó a `queue02` sin cambios, mientras que la válida no escribió nada ahí. El log de la aplicación muestra cada paso de la fila válida con el mismo `messageId`, incluido el mock de Kafka. Los números de documento y de tarjeta aparecen cifrados (`v1:...`), nunca en texto plano:
 
 ```
 DEBUG [pe.ar.ap.se.ProcessMessageService] (queue01-worker-0) [messageId=2ca5aa47-...] Processing message, attempt 1
-INFO  [pe.ar.in.me.ka.MockKafkaEventPublisher] (queue01-worker-0) [messageId=2ca5aa47-...] [mock] Kafka record sent to topic processed-records, key <correlationId>: {"processId":"2ca5aa47-...","status":"PROCESSED","message":"hello world"}
-INFO  [pe.ar.ap.se.ProcessMessageService] (queue01-worker-0) [messageId=2ca5aa47-...] Message processed and forwarded
+INFO  [pe.ar.in.me.ka.MockKafkaEventPublisher] (queue01-worker-0) [messageId=2ca5aa47-...] [mock] Kafka record sent to topic processed-records, key <correlationId>: {"processId":"2ca5aa47-...","status":"PROCESSED","message":"hello world","customerId":"CUST-001","encryptedDocumentNumber":"v1:...","encryptedCardNumber":"v1:...",...}
+INFO  [pe.ar.ap.se.ProcessMessageService] (queue01-worker-0) [messageId=2ca5aa47-...] Message processed with status PROCESSED and sent to Kafka
 ```
 
 **5. Revisa las sondas de salud** en el puerto de administración (`curl` viene incluido en Windows 10 y posteriores):
@@ -197,8 +200,9 @@ Haz lo mismo para los builds que se vayan a compartir o desplegar (`mvn package 
 |---|---|---|---|
 | `QUEUE01_NAME` | sí | | Nombre de la cola de entrada |
 | `QUEUE01_CONNECTION_STRING` | sí | | Cadena de conexión de la cola de entrada |
-| `QUEUE02_NAME` | sí | | Nombre de la cola de salida |
-| `QUEUE02_CONNECTION_STRING` | sí | | Cadena de conexión de la cola de salida |
+| `QUEUE02_NAME` | sí | | Nombre de la cola de mensajes fallidos |
+| `QUEUE02_CONNECTION_STRING` | sí | | Cadena de conexión de la cola de mensajes fallidos |
+| `ENCRYPTION_KEY` | sí | | Base64 de 32 bytes (clave AES-256) que cifra los números de documento y de tarjeta enviados a Kafka. Es un secreto: genérala con `openssl rand -base64 32`. La aplicación falla al iniciar si falta o no mide 32 bytes. El perfil `local` tiene una clave pública, solo para desarrollo |
 | `API_PROCESOR_URL` | sí | | URL base de API Procesor |
 | `API_PROCESOR_CHANNEL_ID` | sí | | Valor enviado en `X-Channel-Id` en cada llamada |
 | `AUTH_SERVER_URL` | sí | | URL base del servidor de autenticación (`POST /oauth2/token`) |
@@ -213,7 +217,7 @@ Haz lo mismo para los builds que se vayan a compartir o desplegar (`mvn package 
 | `WORKER_BATCH_SIZE` | no | `16` | Mensajes obtenidos por recepción (máximo de Azure: 32) |
 | `WORKER_VISIBILITY_TIMEOUT` | no | `60s` | Tiempo que un mensaje recibido permanece oculto. Debe superar el tiempo de procesamiento en el peor caso |
 | `WORKER_EMPTY_QUEUE_BACKOFF` | no | `2s` | Pausa cuando la cola está vacía o falla una recepción |
-| `WORKER_MAX_DELIVERY_ATTEMPTS` | no | `5` | Entregas antes de descartar un mensaje como poison |
+| `WORKER_MAX_DELIVERY_ATTEMPTS` | no | `5` | Entregas antes de desviar un mensaje que falla a `queue02` |
 | `WORKER_SHUTDOWN_GRACE_PERIOD` | no | `20s` | Tiempo que tienen los mensajes en proceso para terminar al apagar |
 | `WORKER_POLLER_STALL_TIMEOUT` | no | `5m` | El liveness falla tras este tiempo sin un poll terminado |
 | `MANAGEMENT_PORT` | no | `9000` | Puerto de las sondas de salud: `/q/health/live`, `/q/health/ready` |
@@ -225,12 +229,12 @@ El código sigue la arquitectura limpia (hexagonal): las dependencias apuntan ha
 ```
 src/main/java/pe/aravello/
 ├── domain/                     Java puro, sin imports de frameworks
-│   ├── model/                  MessageContext: datos inmutables del mensaje que recorren todo el flujo
+│   ├── model/                  MessageContext, CustomerRecord, ProcessedRecordEvent, ProcessingOutcome
 │   └── exception/
 ├── application/
 │   ├── port/in/                Contratos de casos de uso (ProcessMessageUseCase)
-│   ├── port/out/               Contratos con el mundo exterior (ProcessorGateway, EventPublisher, MessagePublisher)
-│   └── service/                Implementación del caso de uso: API Procesor, Kafka y luego queue02
+│   ├── port/out/               Contratos con el mundo exterior (RecordParser, ProcessorGateway, FieldEncryptor, EventPublisher, FailedMessagePublisher)
+│   └── service/                Caso de uso: interpretar, API Procesor, cifrar, Kafka; los fallos van a queue02 (política de reintentos)
 └── infrastructure/
     ├── config/                 Ajuste del worker (@ConfigMapping)
     ├── health/                 Checks de liveness y readiness del consumidor
@@ -238,12 +242,14 @@ src/main/java/pe/aravello/
     ├── rest/
     │   ├── apiprocesor/        Adaptador de ProcessorGateway + proveedor de credenciales (token Bearer)
     │   └── auth/               Cliente del servidor de autenticación, AccessTokenCache, job de renovación
+    ├── parsing/                Adaptador de RecordParser: fila separada por | a CustomerRecord
+    ├── security/               Adaptador de FieldEncryptor: AES-256-GCM
     ├── messaging/kafka/        Adaptador de EventPublisher (mock: solo logs)
     └── messaging/azure/
         ├── AzureQueueClient        Cliente base: recibir, eliminar, enviar
         ├── AzureQueueProperties    Configuración base: name, connection-string
         ├── AzureQueueConsumer      Daemon de polling para queue01
-        ├── AzureQueueMessagePublisher   Adaptador de MessagePublisher sobre queue02
+        ├── AzureQueueFailedMessagePublisher   Adaptador de FailedMessagePublisher sobre queue02
         ├── queue01/                Queue01Properties + Queue01Client
         └── queue02/                Queue02Properties + Queue02Client
 

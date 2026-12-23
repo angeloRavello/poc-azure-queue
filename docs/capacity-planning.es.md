@@ -10,7 +10,7 @@ El método en una frase: **mide un pod, calcula su throughput con la ley de Litt
 
 ## 1. Por qué esta carga escala con la concurrencia y no con la CPU
 
-Cada mensaje pasa casi todo su tiempo **esperando**: API Procesor, la publicación en `queue02` y la eliminación en `queue01`. El trabajo de CPU por mensaje (JSON, TLS, logging) es de unos pocos milisegundos.
+Cada mensaje pasa casi todo su tiempo **esperando**: API Procesor, el envío a Kafka y la eliminación en `queue01`. Una publicación en `queue02` ocurre solo con los mensajes fallidos. El trabajo de CPU por mensaje (JSON, TLS, logging) es de unos pocos milisegundos.
 
 Dos consecuencias determinan todo lo que sigue:
 
@@ -33,7 +33,7 @@ Aplicada a un pod, con `L = worker.concurrency` mensajes en curso en todo moment
 C_pod = concurrency / W          (messages per second)
 ```
 
-- `W`: tiempo promedio de procesamiento de un mensaje de principio a fin (llamada REST + publicación + eliminación), medido bajo carga.
+- `W`: tiempo promedio de procesamiento de un mensaje de principio a fin (llamada REST + envío a Kafka + eliminación), medido bajo carga.
 - `C_pod`: throughput máximo de un pod, siempre que nada más se sature antes.
 
 ### 2.2 Qué más puede saturarse primero
@@ -63,6 +63,8 @@ Los números de abajo son **supuestos con fines ilustrativos**. Reemplázalos co
 | **t_cpu** | **5 ms de CPU por mensaje** |
 | Pod | 2 CPU |
 
+Nota: la publicación en `queue02` de esta tabla es anterior al flujo de mensajes fallidos. `queue02` ahora recibe solo mensajes fallidos, así que en el camino exitoso esos 20 ms los reemplaza el envío a Kafka (un mock hoy, la confirmación del broker después). Los números se dejan como ilustración.
+
 | `concurrency` | `C_pod` = concurrency / 0.150 s | CPU usada = C_pod × 5 ms | Utilización de CPU en 2 núcleos |
 |---|---|---|---|
 | 16 (por defecto) | 107 msg/s | 0.53 núcleos | 27% |
@@ -82,7 +84,7 @@ Las estimaciones son un punto de partida. Los valores reales de `W` y `t_cpu` sa
 El worker todavía no publica métricas. Antes de la prueba de carga, agrega `quarkus-micrometer-registry-prometheus` y registra:
 
 - Un timer para el tiempo de procesamiento de cada mensaje (`W`, con p50, p95 y p99).
-- Contadores de mensajes procesados, fallidos y descartados (poison).
+- Contadores de mensajes procesados, fallidos y desviados (a `queue02`).
 - Un gauge para los mensajes en curso (`concurrency - permits.availablePermits()`).
 
 Observa también el uso de CPU y memoria del pod (desde las métricas de Kubernetes) y el largo de la cola (desde Azure Monitor o KEDA).
@@ -138,7 +140,7 @@ max_replicas = floor( min(queue_limit, api_limit) / C_pod )
 ```
 
 - `queue_limit`: los mensajes por segundo que puede mover una cola. El objetivo de Azure es 2,000 por segundo por cola, pero cuéntalo en **operaciones**: cada put, recepción y delete es una solicitud a la misma cola. En `queue01` cada mensaje cuesta unas 2 operaciones (put + delete + 1/32 de una recepción) cuando se carga y se consume al mismo tiempo, así que la tasa utilizable es de unos **1,000 msg/s**; si la cola se carga primero, entre 1,000 y 1,900 msg/s mientras se vacía. La sección 7 lo desarrolla.
-- La cuenta de almacenamiento acepta unas 20,000 solicitudes por segundo entre todas sus colas, incluidos los puts en `queue02`.
+- La cuenta de almacenamiento acepta unas 20,000 solicitudes por segundo entre todas sus colas, incluidos los puts en `queue02` (ahora solo de mensajes fallidos).
 - `api_limit`: cuántas solicitudes por segundo acepta API Procesor.
 
 Ejemplo: con `C_pod = 213` y una API que acepta 1,000 req/s, `floor(1000 / 213) = 4`. Una quinta réplica solo produciría errores y reintentos.
@@ -355,7 +357,7 @@ Cuando ambos lados corren al mismo tiempo, el límite más estrecho es la cola, 
 | **Concurrente y balanceada (recomendada)** | 800 msg/s, con tope | 750 msg/s, con tope | unos **22 min** | Ninguno mientras se respeten ambos topes |
 | **Concurrente sin topes** | Lo más rápido posible | Lo más rápido posible | Impredecible | 503 de Azure, 429 de la API, reintentos, tiempo perdido |
 
-Los números de la balanceada: el productor termina después de `1,000,000 / 800 = 1,250 s` (unos 21 min). Para entonces el worker procesó `750 × 1,250 = 937,500` mensajes, y los 62,500 restantes toman otros 83 s. `queue01` llega como máximo a `800 + 750 × 1.03 ≈ 1,573` operaciones por segundo, por debajo del presupuesto de 1,600. La cuenta de almacenamiento suma los 750 puts por segundo en `queue02`, unas 2,300 solicitudes por segundo en total, muy por debajo de 20,000.
+Los números de la balanceada: el productor termina después de `1,000,000 / 800 = 1,250 s` (unos 21 min). Para entonces el worker procesó `750 × 1,250 = 937,500` mensajes, y los 62,500 restantes toman otros 83 s. `queue01` llega como máximo a `800 + 750 × 1.03 ≈ 1,573` operaciones por segundo, por debajo del presupuesto de 1,600. La cuenta de almacenamiento suma los 750 puts por segundo en `queue02`, unas 2,300 solicitudes por segundo en total, muy por debajo de 20,000. Estos números se calcularon cuando cada mensaje se publicaba en `queue02`; ahora recibe solo mensajes fallidos, así que la carga real es menor.
 
 La estrategia balanceada ya hace trabajar al worker en su tope de API de 750 msg/s durante todo el job, así que sus 22 minutos son lo mejor posible con ese margen. El piso teórico es `1,000,000 / 1,000 = 16.7 min`, fijado por la propia API; la sección 7.7 explica cómo acercarse.
 
@@ -400,10 +402,10 @@ Aun con topes se puede alcanzar un límite, por ejemplo si otro cliente comparte
 | Evento | Comportamiento actual | Costo | Mejora |
 |---|---|---|---|
 | `503` de Azure | El SDK reintenta con backoff exponencial | Segundos de demora por llamada afectada | Los topes de 7.5; repartir las colas en varias cuentas de almacenamiento si otras cargas comparten una |
-| `429` de la API | Se cuenta como falla. El mensaje espera todo el visibility timeout (60 s) y vuelve con un `dequeueCount` mayor | Una recepción y un delete más, 60 s de demora. **Después de 5 intentos el mensaje se descarta como poison** | Tratar el `429` aparte: hacerlo visible de nuevo tras la demora de `Retry-After` con `updateMessage`, y subir `max-delivery-attempts` para este job |
+| `429` de la API | Se cuenta como falla. El mensaje espera todo el visibility timeout (60 s) y vuelve con un `dequeueCount` mayor | Una recepción y un delete más, 60 s de demora. **Después de 5 intentos el mensaje se desvía a `queue02`** | Tratar el `429` aparte: hacerlo visible de nuevo tras la demora de `Retry-After` con `updateMessage`, y subir `max-delivery-attempts` para este job |
 | Cola casi vacía | Recepciones pequeñas | Más operaciones por mensaje | Mantener al productor un poco adelante (7.2) |
 
-La regla de poison es la peligrosa: con respuestas `429` sostenidas, registros válidos llegan a 5 intentos y se pierden. Es una razón más por la que el limitador de tasa es obligatorio antes de ejecutar este job.
+La regla de desvío es la peligrosa: con respuestas `429` sostenidas, registros válidos llegan a 5 intentos y se desvían a `queue02` en lugar de procesarse (el texto se conserva, pero otro flujo tiene que reprocesarlo). Es una razón más por la que el limitador de tasa es obligatorio antes de ejecutar este job.
 
 ### 7.7 Acercarse al piso de 16.7 minutos
 

@@ -65,19 +65,19 @@ El SAS otorga `r` (leer el largo de la cola), `a` (agregar mensajes) y `p` (proc
 
 ### 3.3 Carga la cola
 
-Carga los mensajes **antes** de iniciar la aplicación, para que la prueba empiece con la cola llena. Un solo proceso de `curl` los envía en paralelo: `[1-5000]` repite la solicitud 5,000 veces mediante globbing de URL, y `-Z` ejecuta hasta 50 a la vez. El query parameter `n` solo alimenta el globbing; Azure lo ignora.
+Carga los mensajes **antes** de iniciar la aplicación, para que la prueba empiece con la cola llena. Todos los mensajes son la misma fila válida, `CUST-001|12345678|4111111111111111` (campos separados por `|`): un mensaje que no sea una fila de al menos tres campos se desvía a `queue02` en lugar de pasar por el stub de API Procesor, y la prueba mediría el camino equivocado. Un solo proceso de `curl` los envía en paralelo: `[1-5000]` repite la solicitud 5,000 veces mediante globbing de URL, y `-Z` ejecuta hasta 50 a la vez. El query parameter `n` solo alimenta el globbing; Azure lo ignora.
 
 cmd:
 
 ```bat
-curl -s -Z --parallel-max 50 -X POST -d "<QueueMessage><MessageText>{\"name\":\"world\"}</MessageText></QueueMessage>" "%Q%/messages?%SAS%&n=[1-5000]" > NUL
+curl -s -Z --parallel-max 50 -X POST -d "<QueueMessage><MessageText>CUST-001|12345678|4111111111111111</MessageText></QueueMessage>" "%Q%/messages?%SAS%&n=[1-5000]" > NUL
 curl -sI "%Q%?comp=metadata&%SAS%" | findstr /i approximate
 ```
 
 Git Bash:
 
 ```bash
-curl -s -Z --parallel-max 50 -X POST -d '<QueueMessage><MessageText>{"name":"world"}</MessageText></QueueMessage>' "$Q/messages?$SAS&n=[1-5000]" > /dev/null
+curl -s -Z --parallel-max 50 -X POST -d '<QueueMessage><MessageText>CUST-001|12345678|4111111111111111</MessageText></QueueMessage>' "$Q/messages?$SAS&n=[1-5000]" > /dev/null
 curl -sI "$Q?comp=metadata&$SAS" | grep -i approximate
 ```
 
@@ -171,7 +171,7 @@ Una corrida en una laptop con Windows: Azurite en memoria, la aplicación en `qu
 Cómo leerlo:
 
 - **El worker se comporta según el diseño** hasta el punto en que sus dependencias se saturan: el throughput sigue la ley de Little, las fallas se reintentan y no se pierde nada.
-- **En local, el techo está en unos 40 msg/s**, y es de Azurite. Azurite es un solo proceso de Node.js, y cada mensaje le cuesta al menos tres operaciones: la recepción, la publicación en `queue02` y la eliminación.
+- **En local, el techo está en unos 40 msg/s**, y es de Azurite. Azurite es un solo proceso de Node.js, y cada mensaje le cuesta al menos dos operaciones: la recepción y la eliminación. El techo se midió cuando cada mensaje costaba además una publicación en `queue02`; ahora esa escritura ocurre solo con los mensajes fallidos, así que el techo real puede ser algo mayor.
 - **El worker casi no usó CPU.** A 38 msg/s la aplicación usó cerca del 4% de un core, así que el trabajo de CPU por mensaje ronda 1 ms. Eso respalda la suposición de carga limitada por I/O de [capacity-planning.es.md](capacity-planning.es.md), pero vuelve a medirlo en un pod: el modo dev no es producción.
 
 ## 7. Un millón de mensajes
