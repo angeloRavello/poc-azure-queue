@@ -9,11 +9,11 @@ Proof of concept and reference structure for an **asynchronous Quarkus worker th
 Target flow:
 
 1. On startup, a daemon polls `queue01` (Azure Storage Queue).
-2. Each message is handed to a separate application service (the use case) that holds the processing logic.
-3. The use case calls API Procesor: `POST` with JSON body, path param, query param and three headers, authenticated with a Bearer token. The REST client is generated from an OpenAPI contract. The token comes from an auth server (client credentials: `POST /oauth2/token` with `grant_type`, `client_id`, `client_secret` and `scope` as query params, no body) and is cached and refreshed in the background, shared by all worker threads.
-4. The use case sends the result to Kafka (mock adapter that only logs, for now).
-5. The use case publishes the result as a new message to `queue02`.
-6. Only after a successful publish is the original message deleted from `queue01`.
+2. Each message, one row of fields separated by `|`, is handed to a separate application service (the use case) that holds the processing logic. `RecordParser` (`PipeDelimitedRecordParser`) maps the first 3 fields to `CustomerRecord(customerId, documentNumber, cardNumber)`; extra trailing fields are ignored.
+3. The use case calls API Procesor with the record (`customerId`, `documentNumber`, `cardNumber`, `enqueuedAt`): `POST` with JSON body, path param, query param and three headers, authenticated with a Bearer token. The REST client is generated from an OpenAPI contract. The token comes from an auth server (client credentials: `POST /oauth2/token` with `grant_type`, `client_id`, `client_secret` and `scope` as query params, no body) and is cached and refreshed in the background, shared by all worker threads.
+4. `ProcessedRecordEventFactory` builds the `ProcessedRecordEvent` and encrypts the document and card numbers with `FieldEncryptor` (`AesGcmFieldEncryptor`, AES-256-GCM, output `v1:` + Base64(IV + ciphertext + tag), field name bound as GCM AAD so swapped values fail to decrypt; consumers must pass the same field name). The use case sends the event to Kafka (mock adapter that only logs, for now).
+5. `queue02` is the failed-message queue: when the message cannot be processed, the use case publishes the ORIGINAL text, unchanged, to `queue02` (`FailedMessagePublisher`) so another flow can handle it. On success nothing is written to `queue02`.
+6. The original message is deleted from `queue01` only after the use case returns (processed or diverted); if it throws, the message is redelivered. The use case returns a `ProcessingOutcome` (`PROCESSED` or `DIVERTED`, with the event or the reason).
 
 ## Commands
 
@@ -60,11 +60,11 @@ OpenAPI generator gotchas:
 Base package: `pe.aravello`. Dependencies point inward only.
 
 ```
-domain/          Pure Java: MessageContext record, domain exceptions. No Quarkus, Azure or Jakarta imports.
+domain/          Pure Java: MessageContext, CustomerRecord, ProcessedRecordEvent, ProcessingOutcome, domain exceptions. No Quarkus, Azure or Jakarta imports.
 application/
   port/in/       Use case interfaces (ProcessMessageUseCase)
-  port/out/      Outbound ports: ProcessorGateway (REST), EventPublisher (Kafka), MessagePublisher (queue02)
-  service/       Use case implementations: orchestrate API Procesor -> Kafka -> queue02
+  port/out/      Outbound ports: RecordParser, ProcessorGateway (REST), FieldEncryptor, EventPublisher (Kafka), FailedMessagePublisher (queue02)
+  service/       Use case implementations: parse -> API Procesor -> encrypt -> Kafka; failures -> queue02 (ProcessMessageService, ProcessedRecordEventFactory, RetryPolicy)
 infrastructure/
   config/            WorkerConfig (@ConfigMapping, worker.* tuning)
   health/            @Liveness/@Readiness checks reading AzureQueueConsumer.status()
@@ -73,11 +73,13 @@ infrastructure/
                      (generated client lives in target/generated-sources/open-api/.../apiprocesor/generated)
   rest/auth/         AuthServerRestClient, AccessTokenCache, AccessTokenRefreshJob
   messaging/azure/   AzureQueueClient/AzureQueueProperties bases, shared HttpClient producer,
-                     AzureQueueConsumer (queue01 daemon), AzureQueueMessagePublisher (queue02)
+                     AzureQueueConsumer (queue01 daemon), AzureQueueFailedMessagePublisher (queue02)
   messaging/azure/queueNN/   QueueNNProperties + QueueNNClient, one package per queue
   messaging/kafka/   MockKafkaEventPublisher (EventPublisher; logs only)
+  parsing/           PipeDelimitedRecordParser (RecordParser)
+  security/          AesGcmFieldEncryptor (FieldEncryptor) + EncryptionProperties (encryption.key)
   messaging/mock/    mock-queue build profile: MockQueueResource (POST /mock-queue/queue01/messages, port 8090)
-                     and MockQueueMessagePublisher replace the Azure consumer and queue02 publisher
+                     and MockQueueFailedMessagePublisher replace the Azure consumer and queue02 publisher
 ```
 
 `docs/azure-queue-consumer.md` explains the consumer's design, the cases it covers and its known limits; read it before changing `AzureQueueConsumer`.
@@ -85,6 +87,10 @@ infrastructure/
 Key rules:
 
 - The consumer daemon (infrastructure) only does transport: receive, delegate to the inbound port, then delete or leave the message. Business logic lives in `application/service`.
+- Retry policy lives in the use case, not in the consumer: `ProcessMessageService` with `RetryPolicy` (from `worker.max-delivery-attempts`, default 5). An unparseable row (`InvalidMessageException`) is diverted to `queue02` at once; any other failure is thrown (redelivered by the visibility timeout) except on the last attempt, where it is diverted; `dequeueCount > max` is diverted without processing; if `queue02` itself fails the use case throws, so the message is redelivered. The consumer never deletes poison messages: return means delete, throw means leave.
+- `queue02` holds failed messages with their original text, unchanged. Nothing is written to it on success.
+- Never log sensitive fields (document and card numbers). `CustomerRecord.toString()` masks them, the mock `queue02` publisher logs only the length, and the WireMock dev service request log is set to WARN in `application-local.yml` because it logged bodies, Bearer tokens and the client secret (inspect stub traffic with `GET http://localhost:8089/__admin/requests`).
+- `ENCRYPTION_KEY` (config `encryption.key`) is a secret: Base64 of 32 bytes, generated with `openssl rand -base64 32`. The app fails at startup if it is missing or not 32 bytes. Only the `local` profile carries a public, development-only key; never reuse it elsewhere.
 - The application layer never sees `QueueClient`, `QueueMessageItem`, REST client types or generated OpenAPI types; adapters map to domain types (`ProcessingResult`).
 - Generated client code is never edited: change `api-procesor-v1.yaml` and run `mvn compile`.
 - The Bearer token comes only from `AccessTokenCache`. Never fetch tokens on the request path, except the cache's own single-flight fallback when no usable token exists. `AccessTokenRefreshJob` keeps it fresh with a 15 s tick (not a fixed 4 m interval, so a failed refresh is retried within seconds). After a failed fetch, callers fail fast for `auth-server.failure-backoff` instead of queuing behind the lock (16 workers x 5 s timeout would exceed the visibility timeout). On a 401, `ApiProcesorRestAdapter` calls `invalidate(token)` (drops only that token) and retries once in the same attempt. Never log the token, and never enable REST client request logging for `auth-server`: its contract puts the client secret in the query string.
@@ -111,9 +117,9 @@ Key rules:
 
 Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consume the same queue concurrently. `docs/capacity-planning.md` covers sizing, `worker.concurrency` tuning and KEDA autoscaling (the workload is I/O bound: scale on queue length, not CPU). Design for that:
 
-- Competing consumers rely on Azure's visibility timeout. Delete a message only after `queue02` publish succeeds; otherwise it reappears. Size the visibility timeout above the worst-case processing time (REST call + publish).
+- Competing consumers rely on Azure's visibility timeout. Delete a message only after the use case returns (event sent to Kafka, or original text diverted to `queue02`); otherwise it reappears. Size the visibility timeout above the worst-case processing time (REST call + Kafka send, or a divert to `queue02`).
 - Processing is at-least-once: duplicates are possible across pods, so downstream handling must be idempotent.
-- Poison messages: when `dequeueCount > worker.max-delivery-attempts` the consumer logs the payload at ERROR and deletes the message (it is lost). A `queue01-poison` queue with an error envelope is the proposed replacement, still pending a decision.
+- Poison messages: they are no longer lost. The use case diverts them, with their original text, to `queue02` (unparseable rows at once, other failures on the last attempt, or when `dequeueCount > worker.max-delivery-attempts`). The `queue01-poison` idea is superseded by `queue02`; the reason of each divert is only in the application log, not in the queue.
 - Keep concurrency bounded for 2 CPUs (batch size up to 32 per receive, fixed pool of `worker.concurrency` platform threads plus a semaphore). Back off when the queue is empty instead of busy-polling.
 - Health (`quarkus-smallrye-health`, management port 9000, main HTTP server disabled with `quarkus.http.host-enabled=false`): liveness fails only when the poller thread died or stalled beyond `worker.poller-stall-timeout`; readiness fails while receives fail. Never make liveness depend on Azure or the REST API: an outage would restart every replica without fixing anything.
 - Azure Storage Queue targets (2,000 per queue, 20,000 per account) are request rates: each message costs about 2 operations on `queue01` (put + delete + 1/32 receive). There is no rate limiter yet: throughput is `concurrency / W`, so a faster API raises the request rate. `docs/capacity-planning.md` section 7 sizes a 1M-record bulk job loaded while it is processed.
@@ -123,7 +129,7 @@ Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consum
 
 ## Local environment
 
-`mock-queue` profile (`docs/mock-queue.md`): Azure beans that must not exist in it (`AzureQueueConsumer`, its health checks, `AzureQueueMessagePublisher`) carry `@UnlessBuildProfile(MockQueueProfile.NAME)`; mock beans carry `@IfBuildProfile`. It is a build profile: a `prod` jar never contains the endpoint. A new Azure-only bean that would connect at startup needs the same `@UnlessBuildProfile`. In PowerShell, `-D` arguments with dots or commas must be quoted (`'-Dquarkus.profile=local,mock-queue'`). Port 8090, because Docker Desktop and WSL hold 8080 on this machine.
+`mock-queue` profile (`docs/mock-queue.md`): Azure beans that must not exist in it (`AzureQueueConsumer`, its health checks, `AzureQueueFailedMessagePublisher`) carry `@UnlessBuildProfile(MockQueueProfile.NAME)`; mock beans carry `@IfBuildProfile`. It is a build profile: a `prod` jar never contains the endpoint. A new Azure-only bean that would connect at startup needs the same `@UnlessBuildProfile`. In PowerShell, `-D` arguments with dots or commas must be quoted (`'-Dquarkus.profile=local,mock-queue'`). Port 8090, because Docker Desktop and WSL hold 8080 on this machine.
 
 `docs/local-azurite.md` is the source of truth for Azurite (Node.js in the local `.azurite` folder, or Docker Compose), configuration values and queue clients. Gotchas found while verifying it:
 
