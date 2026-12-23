@@ -280,4 +280,5 @@ Usa `mvn test`, no `mvn surefire:test`. Mockito se ejecuta como Java agent cuya 
 - [docs/api-procesor-client.es.md](docs/api-procesor-client.es.md): el cliente generado de API Procesor, el origen de cada header, el token Bearer compartido y su renovación programada.
 - [docs/azure-queue-consumer.es.md](docs/azure-queue-consumer.es.md): cómo funciona el consumidor, los casos que cubre y sus compromisos (trade-offs).
 - [docs/capacity-planning.es.md](docs/capacity-planning.es.md): cómo dimensionar pods, ajustar la concurrencia, calcular réplicas y configurar el autoescalado con KEDA según el largo de la cola.
+- [docs/mock-queue.es.md](docs/mock-queue.es.md): el perfil `mock-queue`, que reemplaza las dos colas por un endpoint HTTP para que el flujo corra sin Azure.
 - [docs/load-testing.es.md](docs/load-testing.es.md): prueba de carga local con miles de mensajes acumulados y un stub lento de API Procesor, y qué puede y qué no puede medir.
