@@ -52,6 +52,7 @@ OpenAPI generator gotchas:
 - In the 2.x LTS line the codegen keys use the `quarkus.openapi-generator.codegen.*` prefix. The online docs for newer versions show `quarkus.openapi-generator.client.*`, which does not apply here.
 - `mvn generate-sources` alone does not run Quarkus codegen; use `mvn compile`.
 - The spec key is the sanitized file name: `api-procesor-v1.yaml` -> `api_procesor_v1_yaml`.
+- `return-response: true` is set: generated methods return `jakarta.ws.rs.core.Response`. Always close it (try-with-resources) and read the body with `readEntity`. 4xx/5xx still throw `WebApplicationException` (the default exception mapper ignores the return type).
 
 ## Architecture (clean / hexagonal)
 
