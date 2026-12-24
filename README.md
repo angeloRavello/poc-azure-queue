@@ -292,5 +292,6 @@ Use `mvn test`, not `mvn surefire:test`. Mockito runs as a Java agent whose path
 - [docs/azure-queue-consumer.md](docs/azure-queue-consumer.md): how the consumer works, the cases it covers, and its trade-offs.
 - [docs/capacity-planning.md](docs/capacity-planning.md): how to size pods, tune concurrency, compute replicas and configure KEDA autoscaling on queue length.
 - [docs/azure-key-vault.md](docs/azure-key-vault.md): reading the secrets from Azure Key Vault on AKS (workload identity), loading them, failures and rotation.
+- [docs/environment-variables.md](docs/environment-variables.md): the environment variables the app reads, the `.env.example` contract, local `.env` and the AKS ConfigMap.
 - [docs/mock-queue.md](docs/mock-queue.md): the `mock-queue` profile, which replaces both queues with an HTTP endpoint so the flow runs without Azure.
 - [docs/load-testing.md](docs/load-testing.md): local load test with a backlog of thousands of messages and a slow API Procesor stub, and what it can and cannot measure.
