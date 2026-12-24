@@ -1,6 +1,11 @@
 package pe.aravello.infrastructure.config.keyvault;
 
-import com.azure.identity.DefaultAzureCredentialBuilder;
+import com.azure.core.credential.TokenCredential;
+import com.azure.core.http.HttpClient;
+import com.azure.core.http.jdk.httpclient.JdkHttpClientBuilder;
+import com.azure.core.http.policy.ExponentialBackoffOptions;
+import com.azure.core.http.policy.RetryOptions;
+import com.azure.identity.WorkloadIdentityCredentialBuilder;
 import com.azure.security.keyvault.secrets.SecretClient;
 import com.azure.security.keyvault.secrets.SecretClientBuilder;
 import io.quarkus.runtime.ExecutionMode;
@@ -11,6 +16,7 @@ import io.smallrye.config.PropertiesConfigSource;
 import lombok.extern.jbosslog.JBossLog;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,10 +42,15 @@ import java.util.function.UnaryOperator;
  * When enabled, a secret that cannot be read stops the startup: running without the encryption key
  * or the client secret would only fail later, message by message.
  *
- * <p>On AKS, {@code DefaultAzureCredential} uses workload identity (the {@code AZURE_CLIENT_ID},
- * {@code AZURE_TENANT_ID} and {@code AZURE_FEDERATED_TOKEN_FILE} variables the webhook injects), so
- * no credential is stored anywhere. Secrets are read once: a rotated secret reaches the app on the
- * next pod restart.
+ * <p>Authentication is AKS workload identity only ({@code WorkloadIdentityCredential}, from the
+ * {@code AZURE_CLIENT_ID}, {@code AZURE_TENANT_ID} and {@code AZURE_FEDERATED_TOKEN_FILE} variables
+ * the webhook injects), so no credential is stored anywhere. {@code DefaultAzureCredential} is not
+ * used: on a misconfigured pod it would fall through to managed identity and developer tools, which
+ * is slower and ends in an error listing every credential. Secrets are read once: a rotated secret
+ * reaches the app on the next pod restart.
+ *
+ * <p>Timeouts and retries are short so a slow or unreachable vault or Entra ID fails within seconds,
+ * inside the pod's startup probe, instead of after the SDK defaults (60 s per try, 3 retries).
  */
 @JBossLog
 public class KeyVaultConfigSourceFactory implements ConfigSourceFactory {
@@ -48,9 +59,13 @@ public class KeyVaultConfigSourceFactory implements ConfigSourceFactory {
     static final String SECRET_NAMES = "app.key-vault.secret-names";
     static final String EXPOSED_PREFIX = "app.key-vault.secrets.";
     static final String SOURCE_NAME = "AzureKeyVaultConfigSource";
-    // Above application.yml (250) and below environment variables (300): an env var can still
-    // override an exposed value, for example during an incident.
+    // Between application.yml (255) and environment variables (300). It rarely matters: nothing
+    // else defines app.key-vault.secrets.*, and application.yml puts each secret's env var first.
     static final int ORDINAL = 275;
+
+    static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
+    static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(10);
+    static final int MAX_RETRIES = 2;
 
     private final BooleanSupplier applicationRunning;
     private final Function<String, UnaryOperator<String>> secretReaderFactory;
@@ -84,7 +99,13 @@ public class KeyVaultConfigSourceFactory implements ConfigSourceFactory {
             throw new IllegalStateException(SECRET_NAMES + " is empty while " + URL + " is set");
         }
 
-        UnaryOperator<String> reader = secretReaderFactory.apply(url);
+        UnaryOperator<String> reader;
+        try {
+            reader = secretReaderFactory.apply(url);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("Cannot create the Azure Key Vault client for " + url
+                    + "; check the workload identity variables of the pod", e);
+        }
         Map<String, String> values = new LinkedHashMap<>();
         for (String name : names) {
             values.put(EXPOSED_PREFIX + name, read(reader, name));
@@ -113,9 +134,24 @@ public class KeyVaultConfigSourceFactory implements ConfigSourceFactory {
     }
 
     private static UnaryOperator<String> secretClientReader(String url) {
+        // Explicit client: no ServiceLoader lookup of an HTTP client while config is bootstrapping.
+        HttpClient httpClient = new JdkHttpClientBuilder()
+                .connectionTimeout(CONNECT_TIMEOUT)
+                .responseTimeout(RESPONSE_TIMEOUT)
+                .build();
+        RetryOptions retry = new RetryOptions(new ExponentialBackoffOptions()
+                .setMaxRetries(MAX_RETRIES)
+                .setBaseDelay(Duration.ofMillis(500))
+                .setMaxDelay(Duration.ofSeconds(2)));
+        TokenCredential credential = new WorkloadIdentityCredentialBuilder()
+                .httpClient(httpClient)
+                .retryOptions(retry)
+                .build();
         SecretClient client = new SecretClientBuilder()
                 .vaultUrl(url)
-                .credential(new DefaultAzureCredentialBuilder().build())
+                .credential(credential)
+                .httpClient(httpClient)
+                .retryOptions(retry)
                 .buildClient();
         return name -> client.getSecret(name).getValue();
     }

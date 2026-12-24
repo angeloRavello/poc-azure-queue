@@ -82,6 +82,21 @@ class KeyVaultConfigSourceFactoryTest {
     }
 
     @Test
+    void failsWithAClearMessageWhenTheClientCannotBeCreated() {
+        KeyVaultConfigSourceFactory noIdentity = new KeyVaultConfigSourceFactory(() -> true, url -> {
+            throw new IllegalArgumentException("Must provide non-null values for client id");
+        });
+        ConfigSourceContext context = context(Map.of(
+                KeyVaultConfigSourceFactory.URL, VAULT,
+                KeyVaultConfigSourceFactory.SECRET_NAMES, "encryption-key"));
+
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> noIdentity.getConfigSources(context));
+
+        assertTrue(e.getMessage().startsWith("Cannot create the Azure Key Vault client for " + VAULT));
+        assertEquals("Must provide non-null values for client id", e.getCause().getMessage());
+    }
+
+    @Test
     void failsWhenASecretIsEmpty() {
         vault.put("encryption-key", "");
         ConfigSourceContext context = context(Map.of(
