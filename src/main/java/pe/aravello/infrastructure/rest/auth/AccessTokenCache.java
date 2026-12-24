@@ -20,7 +20,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * token) does a caller fetch one synchronously; the lock makes the other callers wait for that
  * single request instead of each sending its own.
  *
- * <p>After a failed fetch, callers fail fast for {@code auth-server.failure-backoff} instead of
+ * <p>After a failed fetch, callers fail fast for {@code app.rest.auth-server.failure-backoff} instead of
  * queuing behind the lock for one timeout each: with 16 workers and a 5 s read timeout the last
  * one would otherwise wait 80 s, past the visibility timeout.
  */

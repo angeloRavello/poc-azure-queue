@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>Each message is processed end to end on a single worker thread, so the logging MDC set at the
  * start stays bound for the whole flow. Workers are a fixed pool of platform threads sized to
- * {@code worker.concurrency}: on Java 21 a virtual thread blocking inside {@code synchronized} pins
+ * {@code app.worker.concurrency}: on Java 21 a virtual thread blocking inside {@code synchronized} pins
  * its carrier, and with 2 CPUs two pinned threads would stall the whole pod. A semaphore caps in-flight messages, and the poller only
  * fetches as many messages as there are free permits, so no message waits hidden in memory.
  */

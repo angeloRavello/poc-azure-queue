@@ -9,12 +9,13 @@ quarkus:
     port: 8090
 
 # The queue clients are not used in this profile, but their @ConfigMapping still needs values.
-azure:
-  storage:
-    queues:
-      queue01:
-        name: queue01
-        connection-string: not-used-in-mock-queue
-      queue02:
-        name: queue02
-        connection-string: not-used-in-mock-queue
+app:
+  azure:
+    storage:
+      queues:
+        queue01:
+          name: queue01
+          connection-string: not-used-in-mock-queue
+        queue02:
+          name: queue02
+          connection-string: not-used-in-mock-queue

@@ -19,25 +19,26 @@ quarkus:
       "io.quarkiverse.wiremock.devservice.WireMockServer":
         level: WARN
 
-azure:
-  storage:
-    queues:
-      queue01:
-        name: queue01
-        connection-string: UseDevelopmentStorage=true
-      queue02:
-        name: queue02
-        connection-string: UseDevelopmentStorage=true
+app:
+  rest:
+    api-procesor:
+      channel-id: WORKER
+    # Accepted by the WireMock stub in src/test/resources/wiremock/mappings/auth-token.json
+    auth-server:
+      client-id: local-client
+      client-secret: local-secret
+      scope: api-procesor.process
 
-api-procesor:
-  channel-id: WORKER
+  # Development-only key, public on purpose: never use it outside local runs.
+  encryption:
+    key: bG9jYWwtZGV2LWtleS1ub3QtYS1zZWNyZXQtMDAwMDA=
 
-# Accepted by the WireMock stub in src/test/resources/wiremock/mappings/auth-token.json
-auth-server:
-  client-id: local-client
-  client-secret: local-secret
-  scope: api-procesor.process
-
-# Development-only key, public on purpose: never use it outside local runs.
-encryption:
-  key: bG9jYWwtZGV2LWtleS1ub3QtYS1zZWNyZXQtMDAwMDA=
+  azure:
+    storage:
+      queues:
+        queue01:
+          name: queue01
+          connection-string: UseDevelopmentStorage=true
+        queue02:
+          name: queue02
+          connection-string: UseDevelopmentStorage=true

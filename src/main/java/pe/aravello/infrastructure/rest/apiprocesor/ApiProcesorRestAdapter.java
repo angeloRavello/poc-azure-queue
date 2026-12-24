@@ -27,7 +27,7 @@ import java.util.function.Supplier;
  * <ul>
  *   <li>{@code Authorization}: {@link ApiProcesorCredentialsProvider}, from the shared token cache.</li>
  *   <li>{@code X-Correlation-Id}: the inbound message, stable across retries.</li>
- *   <li>{@code X-Channel-Id}: the {@code api-procesor.channel-id} property, the same on every call.</li>
+ *   <li>{@code X-Channel-Id}: the {@code app.rest.api-procesor.channel-id} property, the same on every call.</li>
  *   <li>{@code X-Request-Id}: a new UUID per call, so the provider can tell retries apart.</li>
  *   <li>{@code X-Source-System}: not in the contract; added by configuration in
  *       {@code quarkus.rest-client.api-procesor.headers}.</li>

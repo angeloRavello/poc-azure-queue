@@ -6,11 +6,11 @@ import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Singleton;
 import pe.aravello.application.service.RetryPolicy;
 
-/** Exposes {@code worker.max-delivery-attempts} to the application layer without config types. */
+/** Exposes {@code app.worker.max-delivery-attempts} to the application layer without config types. */
 @ApplicationScoped
 public class RetryPolicyProducer {
 
-    // @Startup builds it at boot, so an invalid worker.max-delivery-attempts stops the app at
+    // @Startup builds it at boot, so an invalid app.worker.max-delivery-attempts stops the app at
     // startup instead of failing every message.
     @Produces
     @Startup

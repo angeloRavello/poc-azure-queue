@@ -68,7 +68,7 @@ class AesGcmFieldEncryptorTest {
 
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> encryptor(shortKey));
 
-        assertEquals("encryption.key must decode to 32 bytes, got 16", e.getMessage());
+        assertEquals("app.encryption.key must decode to 32 bytes, got 16", e.getMessage());
     }
 
     @Test

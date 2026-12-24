@@ -80,10 +80,10 @@ public class AesGcmFieldEncryptor implements FieldEncryptor {
         try {
             bytes = Base64.getDecoder().decode(base64Key);
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("encryption.key is not valid Base64");
+            throw new IllegalArgumentException("app.encryption.key is not valid Base64");
         }
         if (bytes.length != KEY_BYTES) {
-            throw new IllegalArgumentException("encryption.key must decode to " + KEY_BYTES + " bytes, got " + bytes.length);
+            throw new IllegalArgumentException("app.encryption.key must decode to " + KEY_BYTES + " bytes, got " + bytes.length);
         }
         return new SecretKeySpec(bytes, "AES");
     }

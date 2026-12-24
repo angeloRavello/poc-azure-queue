@@ -12,7 +12,7 @@ import lombok.extern.jbosslog.JBossLog;
 /**
  * Keeps {@link AccessTokenCache} fresh outside the message processing path.
  *
- * <p>The scheduler ticks every {@code auth-server.refresh-check-interval} (15 s) and refreshes
+ * <p>The scheduler ticks every {@code app.rest.auth-server.refresh-check-interval} (15 s) and refreshes
  * only when the token is due, that is {@code refresh-before-expiry} (1 min) before it expires:
  * every 4 minutes for a 5-minute token. A fixed {@code every = "4m"} would do the same on the
  * happy path, but after a failed refresh it would wait another 4 minutes, past the expiry.
@@ -34,8 +34,8 @@ public class AccessTokenRefreshJob {
     }
 
     @Scheduled(identity = "access-token-refresh",
-            every = "${auth-server.refresh-check-interval}",
-            delayed = "${auth-server.refresh-check-interval}",
+            every = "${app.rest.auth-server.refresh-check-interval}",
+            delayed = "${app.rest.auth-server.refresh-check-interval}",
             concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void refresh() {
         try {

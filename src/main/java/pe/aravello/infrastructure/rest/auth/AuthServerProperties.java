@@ -6,10 +6,10 @@ import io.smallrye.config.WithDefault;
 import java.time.Duration;
 
 /**
- * Client credentials for the auth server and the token refresh policy ({@code auth-server.*}).
+ * Client credentials for the auth server and the token refresh policy ({@code app.rest.auth-server.*}).
  * The auth server URL and timeouts live in {@code quarkus.rest-client.auth-server}.
  */
-@ConfigMapping(prefix = "auth-server")
+@ConfigMapping(prefix = "app.rest.auth-server")
 public interface AuthServerProperties {
 
     String clientId();

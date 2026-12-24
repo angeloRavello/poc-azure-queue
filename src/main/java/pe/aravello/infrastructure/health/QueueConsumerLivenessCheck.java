@@ -13,7 +13,7 @@ import pe.aravello.infrastructure.messaging.mock.MockQueueProfile;
 
 /**
  * Fails only when restarting the pod would help: the poller thread died, or it has not finished a
- * poll within {@code worker.poller-stall-timeout}.
+ * poll within {@code app.worker.poller-stall-timeout}.
  *
  * <p>Receive failures do not count. If Azure is down, every replica would fail together and
  * restarting them would not fix it; that case is reported by {@link QueueConsumerReadinessCheck}.

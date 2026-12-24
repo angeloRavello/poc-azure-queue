@@ -2,8 +2,8 @@ package pe.aravello.infrastructure.security;
 
 import io.smallrye.config.ConfigMapping;
 
-/** Field encryption settings ({@code encryption.*}). */
-@ConfigMapping(prefix = "encryption")
+/** Field encryption settings ({@code app.encryption.*}). */
+@ConfigMapping(prefix = "app.encryption")
 public interface EncryptionProperties {
 
     /**
