@@ -29,6 +29,10 @@ paths:
             type: integer
             format: int64
             minimum: 1
+        # A header parameter, not a security scheme, so the generated method takes it and the adapter
+        # sets every header in one place. OpenAPI says tools may ignore a parameter named
+        # Authorization; quarkus-openapi-generator 2.17.0-lts emits it. If an upgrade drops it,
+        # createProcess loses the parameter and ApiProcesorRestAdapter stops compiling.
         - name: Authorization
           in: header
           required: true
