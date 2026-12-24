@@ -23,14 +23,13 @@ import java.util.function.Supplier;
  * Calls API Procesor through the client generated from {@code openapi/api-procesor-v1.yaml} and
  * maps between domain and generated types, so the application layer never sees the latter.
  *
- * <p>Where each header comes from:
+ * <p>Every header is a parameter of the generated method, and this adapter fills all of them:
  * <ul>
- *   <li>{@code Authorization}: {@link ApiProcesorCredentialsProvider}, from the shared token cache.</li>
+ *   <li>{@code Authorization}: {@code Bearer} plus the token from the shared {@link AccessTokenCache}.</li>
  *   <li>{@code X-Correlation-Id}: the inbound message, stable across retries.</li>
- *   <li>{@code X-Channel-Id}: the {@code app.rest.api-procesor.channel-id} property, the same on every call.</li>
+ *   <li>{@code X-Channel-Id}: the {@code app.rest.api-procesor.headers.channel-id} property.</li>
  *   <li>{@code X-Request-Id}: a new UUID per call, so the provider can tell retries apart.</li>
- *   <li>{@code X-Source-System}: not in the contract; added by configuration in
- *       {@code quarkus.rest-client.api-procesor.headers}.</li>
+ *   <li>{@code X-Source-System}: the {@code app.rest.api-procesor.headers.source-system} property.</li>
  * </ul>
  *
  * <p>A 401 means the API rejected the token before its expiry (revoked, keys rotated). The
@@ -41,6 +40,8 @@ import java.util.function.Supplier;
 @JBossLog
 @ApplicationScoped
 public class ApiProcesorRestAdapter implements ProcessorGateway {
+
+    static final String BEARER_PREFIX = "Bearer ";
 
     private final ProcessesApi api;
     private final ApiProcesorProperties properties;
@@ -75,16 +76,18 @@ public class ApiProcesorRestAdapter implements ProcessorGateway {
     private ProcessingResult call(MessageContext context, ProcessRequest request, boolean retryOnUnauthorized) {
         UUID requestId = requestIdGenerator.get();
         try {
-            // The credentials provider reads this same cached value for the Authorization header.
+            // Kept to invalidate exactly this token on a 401, never one another thread just fetched.
             String token = tokenCache.token();
             // 4xx/5xx never reach the try body: the default exception mapper throws
             // WebApplicationException even though the method returns Response.
             try (Response response = api.createProcess(
                     context.messageId(),
                     context.attempt(),
+                    BEARER_PREFIX + token,
                     context.correlationId(),
-                    properties.channelId(),
+                    properties.headers().channelId(),
                     requestId,
+                    properties.headers().sourceSystem(),
                     request)) {
                 ProcessingResult result = toResult(response.readEntity(ProcessResponse.class));
                 log.debugf("API Procesor responded %d with status %s (requestId=%s)",

@@ -37,9 +37,6 @@ quarkus:
       read-timeout: 10000
       # Every worker thread calls the API at the same time: one pooled connection each.
       connection-pool-size: ${WORKER_CONCURRENCY:16}
-      # Headers added to every request by configuration alone, outside the generated contract.
-      headers:
-        X-Source-System: ${quarkus.application.name}
     auth-server:
       url: ${AUTH_SERVER_URL}
       connect-timeout: 2000
@@ -48,9 +45,12 @@ quarkus:
 # Settings owned by this application. Framework settings stay under quarkus.*.
 app:
   rest:
-    # Required on every API Procesor call (X-Channel-Id header).
+    # Header values from configuration, sent on every API Procesor call. The adapter passes them to
+    # the generated method together with the per-call headers (Authorization, X-Request-Id, ...).
     api-procesor:
-      channel-id: ${API_PROCESOR_CHANNEL_ID}
+      headers:
+        channel-id: ${API_PROCESOR_CHANNEL_ID}            # X-Channel-Id
+        source-system: ${quarkus.application.name}        # X-Source-System
 
     # OAuth 2.0 client credentials. One token per pod, shared by every worker thread and refreshed
     # in the background refresh-before-expiry ahead of its expiry (every 4 min for a 5-min token).

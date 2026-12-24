@@ -18,6 +18,7 @@ import pe.aravello.infrastructure.rest.apiprocesor.generated.model.ProcessRespon
 import pe.aravello.infrastructure.rest.auth.AccessTokenCache;
 
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,27 +50,32 @@ class ApiProcesorRestAdapterTest {
     @Mock
     ApiProcesorProperties properties;
     @Mock
+    ApiProcesorProperties.Headers headers;
+    @Mock
     AccessTokenCache tokenCache;
 
     private ApiProcesorRestAdapter adapter;
 
     @BeforeEach
     void setUp() {
-        lenient().when(properties.channelId()).thenReturn("WORKER");
+        lenient().when(properties.headers()).thenReturn(headers);
+        lenient().when(headers.channelId()).thenReturn("WORKER");
+        lenient().when(headers.sourceSystem()).thenReturn("poc-azure-queue");
         lenient().when(tokenCache.token()).thenReturn("t1", "t2");
         adapter = new ApiProcesorRestAdapter(api, properties, tokenCache, () -> REQUEST_ID);
     }
 
     @Test
-    void sendsPathQueryHeadersAndBodyFromTheMessage() {
+    void sendsPathQueryEveryHeaderAndBodyFromTheMessage() {
         Response ok = response(ProcessResponse.StatusEnum.PROCESSED);
-        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any()))
                 .thenReturn(ok);
 
         adapter.process(CONTEXT, RECORD);
 
         ArgumentCaptor<ProcessRequest> body = ArgumentCaptor.forClass(ProcessRequest.class);
-        verify(api).createProcess(eq("m-1"), eq(2L), eq("c-1"), eq("WORKER"), eq(REQUEST_ID), body.capture());
+        verify(api).createProcess(eq("m-1"), eq(2L), eq("Bearer t1"), eq("c-1"), eq("WORKER"), eq(REQUEST_ID),
+                eq("poc-azure-queue"), body.capture());
         assertEquals("CUST-1", body.getValue().getCustomerId());
         assertEquals("12345678", body.getValue().getDocumentNumber());
         assertEquals("4111111111111111", body.getValue().getCardNumber());
@@ -79,7 +85,7 @@ class ApiProcesorRestAdapterTest {
     @Test
     void mapsTheResponseToTheDomain() {
         Response ok = response(ProcessResponse.StatusEnum.REJECTED);
-        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any()))
                 .thenReturn(ok);
 
         ProcessingResult result = adapter.process(CONTEXT, RECORD);
@@ -90,7 +96,7 @@ class ApiProcesorRestAdapterTest {
     @Test
     void wrapsHttpErrorsWithTheRequestId() {
         WebApplicationException cause = new WebApplicationException(503);
-        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenThrow(cause);
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any())).thenThrow(cause);
 
         MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 
@@ -101,7 +107,7 @@ class ApiProcesorRestAdapterTest {
     @Test
     void responseWithoutStatusIsAFailure() {
         Response noStatus = response(new ProcessResponse().processId("m-1"));
-        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any()))
                 .thenReturn(noStatus);
 
         MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
@@ -114,7 +120,7 @@ class ApiProcesorRestAdapterTest {
         ApiProcesorRestAdapter defaultAdapter = new ApiProcesorRestAdapter(api, properties, tokenCache);
         ArgumentCaptor<UUID> ids = ArgumentCaptor.forClass(UUID.class);
         Response ok = response(ProcessResponse.StatusEnum.PROCESSED);
-        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), ids.capture(), any()))
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), ids.capture(), anyString(), any()))
                 .thenReturn(ok);
 
         defaultAdapter.process(CONTEXT, RECORD);
@@ -126,7 +132,7 @@ class ApiProcesorRestAdapterTest {
     @Test
     void unauthorizedDropsTheTokenAndRetriesOnce() {
         Response ok = response(ProcessResponse.StatusEnum.PROCESSED);
-        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any()))
                 .thenThrow(new WebApplicationException(401))
                 .thenReturn(ok);
 
@@ -134,30 +140,33 @@ class ApiProcesorRestAdapterTest {
 
         assertEquals("PROCESSED", result.status());
         verify(tokenCache).invalidate("t1");
-        verify(api, times(2)).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
+        ArgumentCaptor<String> authorization = ArgumentCaptor.forClass(String.class);
+        verify(api, times(2)).createProcess(anyString(), anyLong(), authorization.capture(), anyString(), anyString(),
+                any(), anyString(), any());
+        assertEquals(List.of("Bearer t1", "Bearer t2"), authorization.getAllValues());
     }
 
     @Test
     void secondUnauthorizedFailsTheAttempt() {
         WebApplicationException unauthorized = new WebApplicationException(401);
-        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenThrow(unauthorized);
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any())).thenThrow(unauthorized);
 
         MessageProcessingException e = assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 
         assertSame(unauthorized, e.getCause());
         verify(tokenCache).invalidate("t1");
         verify(tokenCache).invalidate("t2");
-        verify(api, times(2)).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
+        verify(api, times(2)).createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any());
     }
 
     @Test
     void otherHttpErrorsAreNotRetried() {
-        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any()))
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any()))
                 .thenThrow(new WebApplicationException(503));
 
         assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 
-        verify(api, times(1)).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
+        verify(api, times(1)).createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any());
         verify(tokenCache, never()).invalidate(anyString());
     }
 
@@ -167,13 +176,13 @@ class ApiProcesorRestAdapterTest {
 
         assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 
-        verify(api, never()).createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any());
+        verify(api, never()).createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any());
     }
 
     @Test
     void closesTheResponse() {
         Response response = response(ProcessResponse.StatusEnum.PROCESSED);
-        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenReturn(response);
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any())).thenReturn(response);
 
         adapter.process(CONTEXT, RECORD);
 
@@ -183,7 +192,7 @@ class ApiProcesorRestAdapterTest {
     @Test
     void closesTheResponseWhenTheBodyIsInvalid() {
         Response response = response(new ProcessResponse().processId("m-1"));
-        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), any(), any())).thenReturn(response);
+        when(api.createProcess(anyString(), anyLong(), anyString(), anyString(), anyString(), any(), anyString(), any())).thenReturn(response);
 
         assertThrows(MessageProcessingException.class, () -> adapter.process(CONTEXT, RECORD));
 

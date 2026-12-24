@@ -22,7 +22,8 @@ quarkus:
 app:
   rest:
     api-procesor:
-      channel-id: WORKER
+      headers:
+        channel-id: WORKER
     # Accepted by the WireMock stub in src/test/resources/wiremock/mappings/auth-token.json
     auth-server:
       client-id: local-client

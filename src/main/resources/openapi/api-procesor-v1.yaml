@@ -14,8 +14,6 @@ paths:
         - Processes
       operationId: createProcess
       summary: Process one record
-      security:
-        - bearerAuth: []
       parameters:
         - name: processId
           in: path
@@ -31,6 +29,12 @@ paths:
             type: integer
             format: int64
             minimum: 1
+        - name: Authorization
+          in: header
+          required: true
+          description: Bearer access token from the auth server (client credentials), as "Bearer <token>".
+          schema:
+            type: string
         - name: X-Correlation-Id
           in: header
           required: true
@@ -50,6 +54,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: X-Source-System
+          in: header
+          required: true
+          description: Name of the calling system; constant per client.
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -85,11 +95,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 components:
-  securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
   schemas:
     ProcessRequest:
       type: object
