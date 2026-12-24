@@ -185,10 +185,10 @@ Ambas opciones exponen el endpoint de la cola en `http://127.0.0.1:10001/devstor
 
 | Propiedad | Valor |
 |---|---|
-| `azure.storage.queues.queue01.name` | `queue01` |
-| `azure.storage.queues.queue01.connection-string` | `UseDevelopmentStorage=true` |
-| `azure.storage.queues.queue02.name` | `queue02` |
-| `azure.storage.queues.queue02.connection-string` | `UseDevelopmentStorage=true` |
+| `app.azure.storage.queues.queue01.name` | `queue01` |
+| `app.azure.storage.queues.queue01.connection-string` | `UseDevelopmentStorage=true` |
+| `app.azure.storage.queues.queue02.name` | `queue02` |
+| `app.azure.storage.queues.queue02.connection-string` | `UseDevelopmentStorage=true` |
 
 Para ejecutar con el perfil por defecto, define las variables de entorno que usa `application.yml`:
 

@@ -43,8 +43,8 @@ StartupEvent ──► queue01-poller (1 platform thread)    queue01-worker-N (f
 ```
 
 - **One poller** talks to Azure to fetch messages. A single fetcher keeps the number of receive calls low and makes permit accounting simple.
-- **One worker thread per message** runs the whole flow: use case, REST call, Kafka send, delete. Workers come from a fixed pool of `worker.concurrency` platform threads. The semaphore never lets more messages in than the pool has threads, so the pool's queue stays empty and no message waits hidden in memory.
-- **A semaphore is the only concurrency control.** Its permits are the processing slots of the pod (`worker.concurrency`, default 16).
+- **One worker thread per message** runs the whole flow: use case, REST call, Kafka send, delete. Workers come from a fixed pool of `app.worker.concurrency` platform threads. The semaphore never lets more messages in than the pool has threads, so the pool's queue stays empty and no message waits hidden in memory.
+- **A semaphore is the only concurrency control.** Its permits are the processing slots of the pod (`app.worker.concurrency`, default 16).
 
 ## 3. Code walkthrough
 
@@ -159,7 +159,7 @@ The two nested `try` blocks are deliberate:
 | Use case throws | Log, keep the message | Retried after `visibilityTimeout`, possibly on another pod |
 | Message cannot be mapped | Log, keep the message | Retried; slot released |
 
-The use case decides success or failure by returning normally or throwing. The consumer needs no knowledge of the business logic, and it no longer deletes poison messages: **the retry policy lives in `ProcessMessageService`** (`RetryPolicy`, built from `worker.max-delivery-attempts`, default 5), which receives the delivery number in `MessageContext.attempt()`:
+The use case decides success or failure by returning normally or throwing. The consumer needs no knowledge of the business logic, and it no longer deletes poison messages: **the retry policy lives in `ProcessMessageService`** (`RetryPolicy`, built from `app.worker.max-delivery-attempts`, default 5), which receives the delivery number in `MessageContext.attempt()`:
 
 | Situation in the use case | Action | Result |
 |---|---|---|
@@ -205,7 +205,7 @@ recordPoll(false);   // after a receive throws
 
 | Probe | Endpoint | Fails when | Why |
 |---|---|---|---|
-| Liveness (`queue01-poller`) | `/q/health/live` | The poller thread died, or it has not finished a poll within `worker.poller-stall-timeout` (default 5 min) | Only a restart fixes a dead or hung poller |
+| Liveness (`queue01-poller`) | `/q/health/live` | The poller thread died, or it has not finished a poll within `app.worker.poller-stall-timeout` (default 5 min) | Only a restart fixes a dead or hung poller |
 | Readiness (`queue01-consumer`) | `/q/health/ready` | The consumer is not running, or its latest receive failed | Gates rolling updates: a release with a wrong connection string or queue name never becomes ready, so the rollout stops before old pods are replaced |
 
 The key decision: **receive errors never fail liveness.** If Azure is down, every replica fails at the same time, and restarting them does not bring Azure back; it only adds restart loops and cold starts. The poller already backs off and retries, so the outage shows up in readiness instead. This was verified by stopping Azurite: readiness went `DOWN`, liveness stayed `UP`, and both were `UP` again after Azurite came back.

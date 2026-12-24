@@ -43,8 +43,8 @@ StartupEvent ──► queue01-poller (1 platform thread)    queue01-worker-N (f
 ```
 
 - **Un solo poller** habla con Azure para obtener mensajes. Un único consumidor de la cola mantiene bajo el número de llamadas de recepción y hace simple la contabilidad de permisos.
-- **Un hilo worker por mensaje** ejecuta todo el flujo: caso de uso, llamada REST, envío a Kafka, eliminación. Los workers salen de un pool fijo de `worker.concurrency` hilos de plataforma. El semáforo nunca deja entrar más mensajes que hilos tiene el pool, así que la cola del pool queda vacía y ningún mensaje espera oculto en memoria.
-- **Un semáforo es el único control de concurrencia.** Sus permisos son los espacios de procesamiento del pod (`worker.concurrency`, por defecto 16).
+- **Un hilo worker por mensaje** ejecuta todo el flujo: caso de uso, llamada REST, envío a Kafka, eliminación. Los workers salen de un pool fijo de `app.worker.concurrency` hilos de plataforma. El semáforo nunca deja entrar más mensajes que hilos tiene el pool, así que la cola del pool queda vacía y ningún mensaje espera oculto en memoria.
+- **Un semáforo es el único control de concurrencia.** Sus permisos son los espacios de procesamiento del pod (`app.worker.concurrency`, por defecto 16).
 
 ## 3. Recorrido por el código
 
@@ -159,7 +159,7 @@ Los dos bloques `try` anidados son deliberados:
 | El caso de uso lanza una excepción | Registrar en el log, conservar el mensaje | Se reintenta después de `visibilityTimeout`, posiblemente en otro pod |
 | El mensaje no se puede mapear | Registrar en el log, conservar el mensaje | Se reintenta; el espacio se libera |
 
-El caso de uso decide el éxito o la falla retornando con normalidad o lanzando una excepción. El consumidor no necesita conocer la lógica de negocio y ya no elimina los mensajes poison: **la política de reintentos vive en `ProcessMessageService`** (`RetryPolicy`, construida desde `worker.max-delivery-attempts`, 5 por defecto), que recibe el número de entrega en `MessageContext.attempt()`:
+El caso de uso decide el éxito o la falla retornando con normalidad o lanzando una excepción. El consumidor no necesita conocer la lógica de negocio y ya no elimina los mensajes poison: **la política de reintentos vive en `ProcessMessageService`** (`RetryPolicy`, construida desde `app.worker.max-delivery-attempts`, 5 por defecto), que recibe el número de entrega en `MessageContext.attempt()`:
 
 | Situación en el caso de uso | Acción | Resultado |
 |---|---|---|
@@ -205,7 +205,7 @@ recordPoll(false);   // after a receive throws
 
 | Sonda | Endpoint | Falla cuando | Por qué |
 |---|---|---|---|
-| Liveness (`queue01-poller`) | `/q/health/live` | El hilo del poller murió, o no terminó un poll dentro de `worker.poller-stall-timeout` (5 min por defecto) | Solo un reinicio arregla un poller muerto o colgado |
+| Liveness (`queue01-poller`) | `/q/health/live` | El hilo del poller murió, o no terminó un poll dentro de `app.worker.poller-stall-timeout` (5 min por defecto) | Solo un reinicio arregla un poller muerto o colgado |
 | Readiness (`queue01-consumer`) | `/q/health/ready` | El consumidor no está en ejecución, o su última recepción falló | Controla los despliegues graduales: una versión con una cadena de conexión o un nombre de cola incorrectos nunca queda lista, así que el despliegue se detiene antes de reemplazar los pods anteriores |
 
 La decisión clave: **los errores de recepción nunca hacen fallar el liveness.** Si Azure se cae, todas las réplicas fallan al mismo tiempo, y reiniciarlas no trae Azure de vuelta; solo agrega ciclos de reinicio y arranques en frío. El poller ya espera y reintenta, así que la caída se refleja en el readiness. Esto se verificó deteniendo Azurite: el readiness pasó a `DOWN`, el liveness siguió en `UP`, y ambos volvieron a `UP` cuando Azurite regresó.

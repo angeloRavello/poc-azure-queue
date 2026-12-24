@@ -14,7 +14,7 @@ Cada mensaje pasa casi todo su tiempo **esperando**: API Procesor, el envío a K
 
 Dos consecuencias determinan todo lo que sigue:
 
-- **Más CPU no hace un mensaje más rápido.** Esperar una llamada REST no consume CPU. El throughput crece al procesar **más mensajes al mismo tiempo** (`worker.concurrency`), no al darle más núcleos al pod.
+- **Más CPU no hace un mensaje más rápido.** Esperar una llamada REST no consume CPU. El throughput crece al procesar **más mensajes al mismo tiempo** (`app.worker.concurrency`), no al darle más núcleos al pod.
 - **Autoescalar por CPU es la señal equivocada.** El backlog puede crecer a millones de mensajes mientras la CPU se mantiene en 20%, porque el pod está ocupado esperando. Escala por el **largo de la cola**.
 
 ## 2. El throughput de un pod
@@ -27,7 +27,7 @@ Para un sistema en estado estable, el número de elementos en proceso es igual a
 L = λ × W
 ```
 
-Aplicada a un pod, con `L = worker.concurrency` mensajes en curso en todo momento:
+Aplicada a un pod, con `L = app.worker.concurrency` mensajes en curso en todo momento:
 
 ```
 C_pod = concurrency / W          (messages per second)
@@ -46,7 +46,7 @@ C_pod = concurrency / W          (messages per second)
 | API REST downstream | `C_pod × replicas ≤ API capacity` | Límites de tasa, tamaño del pool de conexiones, su propia latencia creciendo bajo carga |
 | Cola de Azure | Total de mensajes por segundo entre todas las réplicas | 2,000 msg/s por cola, 20,000 msg/s por cuenta de almacenamiento (mensajes de 1 KiB) |
 | Poller | Una llamada de recepción devuelve como máximo 32 mensajes | Aproximadamente `32 / receive_latency`. Con 30 ms por recepción, cerca de 1,000 msg/s por pod, muy por encima de `C_pod` aquí |
-| Visibility timeout | `W_p99 < worker.visibility-timeout` | Si `W` crece bajo carga, los mensajes reaparecen mientras aún están en proceso y se procesan dos veces |
+| Visibility timeout | `W_p99 < app.worker.visibility-timeout` | Si `W` crece bajo carga, los mensajes reaparecen mientras aún están en proceso y se procesan dos veces |
 | Hilos worker | Un hilo de plataforma por unidad de `concurrency` | Está bien hasta unos cientos de hilos en 1.5 GiB. Más allá, agrega réplicas (en Java 21 no se usan hilos virtuales) |
 
 ### 2.3 Ejemplo resuelto
@@ -95,7 +95,7 @@ Ejecútala contra una **cuenta de Azure Storage real**, no contra Azurite. Azuri
 
 1. Despliega **una** réplica con recursos similares a los de producción y la API downstream real, o un stub con latencia realista.
 2. Precarga un backlog lo bastante grande para correr varios minutos, por ejemplo 50,000 mensajes. Una llamada a `az` por mensaje es demasiado lenta para esto; envíalos en paralelo con `curl` y un token SAS, como muestra [load-testing.es.md](load-testing.es.md#33-carga-la-cola).
-3. Empieza con `worker.concurrency=16` y mide el throughput estable (`C_pod`), `W` (p50, p99), CPU y memoria.
+3. Empieza con `app.worker.concurrency=16` y mide el throughput estable (`C_pod`), `W` (p50, p99), CPU y memoria.
 4. Repite con 32, 48, 64... Detente cuando ocurra lo primero de esto: CPU por encima de 70%, `W` p99 creciendo más de 20% aproximadamente, o errores de la API downstream.
 5. Conserva el último valor bueno. Esa es tu `concurrency` y tu `C_pod` medido.
 6. Deriva `t_cpu = CPU cores used / C_pod`. Verifica que `visibility-timeout` se mantenga muy por encima de `W_p99` (de 2 a 3 veces es un margen razonable).
@@ -280,7 +280,7 @@ spec:
 spec:
   template:
     spec:
-      terminationGracePeriodSeconds: 30     # must exceed worker.shutdown-grace-period (20 s)
+      terminationGracePeriodSeconds: 30     # must exceed app.worker.shutdown-grace-period (20 s)
       containers:
         - name: poc-azure-queue
           ports:
@@ -302,7 +302,7 @@ spec:
 
 El liveness reinicia el pod solo cuando el poller está muerto o detenido, nunca porque Azure no responda. El readiness pasa a `DOWN` mientras las recepciones fallan, lo que pausa un despliegue gradual en lugar de reemplazar pods sanos por pods rotos. Consulta [el diseño del consumidor, sección 3.7](azure-queue-consumer.es.md#37-sondas-de-salud-status).
 
-Cuando KEDA reduce réplicas, Kubernetes envía `SIGTERM`. El consumidor deja de hacer polling, termina los mensajes en curso dentro de `worker.shutdown-grace-period` y finaliza. Todo lo que quede sin terminar lo vuelve a entregar Azure tras su visibility timeout, así que reducir réplicas nunca pierde mensajes. Mantén `terminationGracePeriodSeconds` por encima del período de gracia, o Kubernetes mata el pod a mitad del drenado.
+Cuando KEDA reduce réplicas, Kubernetes envía `SIGTERM`. El consumidor deja de hacer polling, termina los mensajes en curso dentro de `app.worker.shutdown-grace-period` y finaliza. Todo lo que quede sin terminar lo vuelve a entregar Azure tras su visibility timeout, así que reducir réplicas nunca pierde mensajes. Mantén `terminationGracePeriodSeconds` por encima del período de gracia, o Kubernetes mata el pod a mitad del drenado.
 
 ### 6.4 Escalar a cero
 
@@ -376,7 +376,7 @@ Dimensionar la concurrencia para el `W` promedio supera el límite apenas la API
 - **Concurrencia dimensionada para el caso lento:** `C × W_p99 ≈ 750 × 0.85 ≈ 640` mensajes en curso entre todos los pods, para que la tasa objetivo se sostenga cuando la API se vuelve más lenta.
 - **Un limitador de tasa explícito en cada pod** que ponga tope a la tasa real, para que una API rápida no la empuje por encima del límite: `rate_per_pod = target_rate / maxReplicaCount`.
 
-**El worker todavía no tiene limitador de tasa.** Es un cambio de código necesario para este escenario: un token bucket delante del caso de uso, configurado con algo como `worker.max-messages-per-second`. Dividir entre `maxReplicaCount` lo hace seguro por construcción: si un pod muere, los demás no se aceleran, así que el total solo puede quedar por debajo del límite, nunca superarlo.
+**El worker todavía no tiene limitador de tasa.** Es un cambio de código necesario para este escenario: un token bucket delante del caso de uso, configurado con algo como `app.worker.max-messages-per-second`. Dividir entre `maxReplicaCount` lo hace seguro por construcción: si un pod muere, los demás no se aceleran, así que el total solo puede quedar por debajo del límite, nunca superarlo.
 
 ### 7.5 Configuración recomendada
 
@@ -425,13 +425,13 @@ En cualquier caso la ganancia es de unos 3.5 minutos, a cambio de un margen meno
 ## 8. Lista de verificación
 
 1. Agrega métricas de tiempo de procesamiento, contadores y mensajes en curso.
-2. Haz una prueba de carga de un pod contra Azure real: encuentra el mejor `worker.concurrency` y luego registra `W`, `t_cpu` y `C_pod`.
+2. Haz una prueba de carga de un pod contra Azure real: encuentra el mejor `app.worker.concurrency` y luego registra `W`, `t_cpu` y `C_pod`.
 3. Define `visibility-timeout` en 2 o 3 veces `W_p99`.
 4. Valida el tamaño del pod: CPU como máximo 70% en el pico, memoria muy por debajo del limit. Define `MaxRAMPercentage` y `ActiveProcessorCount`.
 5. `minReplicaCount`: suficiente para las ráfagas normales (sección 4.2), al menos 2 por disponibilidad.
 6. `maxReplicaCount`: `floor(min(queue limit, API limit) / C_pod)` (sección 4.3).
 7. `queueLength` de KEDA = `C_pod × T_target`, no el 5 por defecto.
-8. `terminationGracePeriodSeconds` por encima de `worker.shutdown-grace-period`.
+8. `terminationGracePeriodSeconds` por encima de `app.worker.shutdown-grace-period`.
 9. Sondas de liveness y readiness en el puerto de administración (9000).
 10. Para un job masivo que se carga mientras se procesa: limita al productor y agrega un limitador de tasa por pod (sección 7).
 11. Vuelve a medir cada vez que cambie la latencia downstream, el tamaño del mensaje o el tamaño del pod.

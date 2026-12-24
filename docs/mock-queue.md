@@ -100,7 +100,7 @@ curl -s -X POST "http://localhost:8090/mock-queue/queue01/messages" -H "Content-
 {"status":"DIVERTED","event":null,"reason":"invalid message: expected at least 3 fields separated by '|', found 2"}
 ```
 
-`attempt` above `worker.max-delivery-attempts` (default 5) also diverts the message without processing it, for example `?attempt=6`.
+`attempt` above `app.worker.max-delivery-attempts` (default 5) also diverts the message without processing it, for example `?attempt=6`.
 
 | Status | When                                                   | Body                                   |
 | ------ | ------------------------------------------------------ | -------------------------------------- |
@@ -118,7 +118,7 @@ The log lines carry `messageId` and `correlationId` in the MDC, as with a queued
 
 ## 4. Differences from the real queue
 
-- **No redelivery.** A failure that the queue would redeliver is returned as `500`. Send the message again, with a higher `attempt` if you want to imitate a retry; on the last attempt (`attempt` equal to `worker.max-delivery-attempts`) the message is diverted instead.
-- **No concurrency cap.** Each request runs on a Quarkus worker thread, outside the `worker.concurrency` semaphore. Use the real consumer for load tests ([load-testing.md](load-testing.md)).
+- **No redelivery.** A failure that the queue would redeliver is returned as `500`. Send the message again, with a higher `attempt` if you want to imitate a retry; on the last attempt (`attempt` equal to `app.worker.max-delivery-attempts`) the message is diverted instead.
+- **No concurrency cap.** Each request runs on a Quarkus worker thread, outside the `app.worker.concurrency` semaphore. Use the real consumer for load tests ([load-testing.md](load-testing.md)).
 - **Synchronous.** The response waits for the whole flow, so its time is the flow's time.
 - **Nothing is stored in `queue02`.** The diverted original text is not kept anywhere: the log shows only its length, because the text may hold sensitive data. Use Azurite ([local-azurite.md](local-azurite.md)) to see what lands in `queue02`.

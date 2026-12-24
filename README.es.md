@@ -240,7 +240,7 @@ src/main/java/pe/aravello/
     ├── health/                 Checks de liveness y readiness del consumidor
     ├── logging/                Vinculación de MDC para correlación de logs
     ├── rest/
-    │   ├── apiprocesor/        Adaptador de ProcessorGateway + proveedor de credenciales (token Bearer)
+    │   ├── apiprocesor/        Adaptador de ProcessorGateway (headers, token Bearer)
     │   └── auth/               Cliente del servidor de autenticación, AccessTokenCache, job de renovación
     ├── parsing/                Adaptador de RecordParser: fila separada por | a CustomerRecord
     ├── security/               Adaptador de FieldEncryptor: AES-256-GCM
@@ -262,9 +262,9 @@ target/generated-sources/open-api/                Cliente generado (salida del b
 Cada cola tiene su propio cliente tipado, por lo que la inyección no necesita qualifiers de CDI. Para agregar `queue03`:
 
 1. Crea el paquete `infrastructure/messaging/azure/queue03/`.
-2. Agrega `Queue03Properties extends AzureQueueProperties` con `@ConfigMapping(prefix = "azure.storage.queues.queue03")`.
+2. Agrega `Queue03Properties extends AzureQueueProperties` con `@ConfigMapping(prefix = "app.azure.storage.queues.queue03")`.
 3. Agrega `Queue03Client extends AzureQueueClient`, anotado con `@Singleton`, con un constructor `(Queue03Properties, HttpClient)` que llame a `super`.
-4. Agrega el bloque `azure.storage.queues.queue03` (`name`, `connection-string`) a `application.yml`.
+4. Agrega el bloque `app.azure.storage.queues.queue03` (`name`, `connection-string`) a `application.yml`.
 5. Inyecta `Queue03Client` donde se necesite.
 
 ## Pruebas y build

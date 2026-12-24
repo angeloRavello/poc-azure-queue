@@ -14,9 +14,9 @@ The client is not written by hand. It is generated at build time from the OpenAP
 | Why that version | It is the LTS line that follows the Quarkus 3.33 LTS stream. The 2.2x non-LTS releases are not supported long term, and 3.x targets Quarkus 4 |
 | Trigger          | The `generate-code` goal of `quarkus-maven-plugin`, which runs on `mvn compile`                                                               |
 | Output           | `target/generated-sources/open-api/pe/aravello/infrastructure/rest/apiprocesor/generated/`                                                    |
-| Generated types  | `api/ProcessesApi`, `api/auth/CompositeAuthenticationProvider`, `model/ProcessRequest`, `model/ProcessResponse`, `model/ErrorResponse`        |
+| Generated types  | `api/ProcessesApi`, `model/ProcessRequest`, `model/ProcessResponse`, `model/ErrorResponse`        |
 
-The contract defines `POST /api/v1/processes/{processId}?attempt=N`, a body `ProcessRequest` (`customerId`, `documentNumber` and `cardNumber` required, `enqueuedAt`), a response `ProcessResponse` (`processId`, `status` `PROCESSED` or `REJECTED`, `message`), the errors 400, 401, 429 and 500, the `bearerAuth` security scheme and three header parameters: `X-Correlation-Id`, `X-Channel-Id` and `X-Request-Id` (uuid).
+The contract defines `POST /api/v1/processes/{processId}?attempt=N`, a body `ProcessRequest` (`customerId`, `documentNumber` and `cardNumber` required, `enqueuedAt`), a response `ProcessResponse` (`processId`, `status` `PROCESSED` or `REJECTED`, `message`), the errors 400, 401, 429 and 500, and five required header parameters (no security scheme): `Authorization`, `X-Correlation-Id`, `X-Channel-Id`, `X-Request-Id` (uuid) and `X-Source-System`.
 
 The codegen configuration in `application.yml`:
 
@@ -40,28 +40,27 @@ To change the client, edit the YAML and run `mvn compile` (works in cmd and Git 
 
 | Header             | Source                                            | Value                                                              |
 | ------------------ | ------------------------------------------------- | ------------------------------------------------------------------ |
-| `Authorization`    | `ApiProcesorCredentialsProvider`                  | `Bearer <token>` from the shared token cache (section 3)           |
+| `Authorization`    | Logic in `ApiProcesorRestAdapter`                 | `Bearer <token>` from the shared token cache (section 3)           |
 | `X-Correlation-Id` | The inbound message                               | Stable across retries of the same message                          |
-| `X-Channel-Id`     | Property `api-procesor.channel-id`                | The same value on every call                                       |
+| `X-Channel-Id`     | Property `app.rest.api-procesor.headers.channel-id` | The same value on every call                                     |
 | `X-Request-Id`     | Logic in `ApiProcesorRestAdapter`                 | A new UUID per call, so it differs on every retry                  |
-| `X-Source-System`  | Config `quarkus.rest-client.api-procesor.headers` | Not in the contract; added to every request by configuration alone |
+| `X-Source-System`  | Property `app.rest.api-procesor.headers.source-system` | The same value on every call (defaults to the application name) |
 
 ### Always the same header, from a property
 
-There are two ways, depending on whether the header belongs to the contract:
+The contract declares every header as a parameter of the generated method, so the adapter fills all of them in one place. The fixed values come from `app.rest.api-procesor.headers`, read through `ApiProcesorProperties` (`@ConfigMapping`):
 
 ```yaml
-api-procesor:
-  channel-id: ${API_PROCESOR_CHANNEL_ID}
-quarkus:
-  rest-client:
+app:
+  rest:
     api-procesor:
       headers:
-        X-Source-System: ${quarkus.application.name}
+        channel-id: ${API_PROCESOR_CHANNEL_ID}            # X-Channel-Id
+        source-system: ${quarkus.application.name}        # X-Source-System
 ```
 
-- `api-procesor.channel-id` feeds `X-Channel-Id`, a header declared in the contract. The adapter reads it through `@ConfigMapping` and passes it on every call.
-- `quarkus.rest-client.api-procesor.headers` adds headers that the contract does not declare. No Java code is involved, so it fits fixed values such as the source system.
+- `channel-id` feeds `X-Channel-Id` and `source-system` feeds `X-Source-System`. To add another fixed header, declare it in the contract, add it to `ApiProcesorProperties.Headers` and pass it in the adapter call.
+- `Authorization` is built per call as `Bearer ` plus the token read from `AccessTokenCache`; the same token value is what `invalidate(token)` receives on a `401`.
 
 ### The `X-Request-Id` logic
 
@@ -82,15 +81,15 @@ StartupEvent (@Priority(APPLICATION), before the consumer starts)
  queue01-worker-0 ... queue01-worker-15
 ```
 
-- **`AuthServerRestClient`** calls `POST /oauth2/token` with no body and the query parameters `grant_type=client_credentials`, `client_id`, `client_secret` and `scope` (from `auth-server.scope`). The response has `access_token`, `token_type` and `expires_in`. Because the auth server's contract puts the secret in the URL, never enable REST client request logging for `auth-server`: the secret would end up in the logs.
+- **`AuthServerRestClient`** calls `POST /oauth2/token` with no body and the query parameters `grant_type=client_credentials`, `client_id`, `client_secret` and `scope` (from `app.rest.auth-server.scope`). The response has `access_token`, `token_type` and `expires_in`. Because the auth server's contract puts the secret in the URL, never enable REST client request logging for `auth-server`: the secret would end up in the logs.
 - **`AccessTokenCache`** holds one token per pod. On the hot path, `token()` is a volatile read: no lock, no network.
 - **`AccessTokenRefreshJob`** fetches the first token on `StartupEvent` with `@Priority(APPLICATION)`, so it runs before the queue consumer starts (a failure at startup is not fatal). Then `@Scheduled(every = "15s", concurrentExecution = SKIP)` calls `refreshIfDue()`.
 - **Refresh is due at `expiresAt - refresh-before-expiry`.** With a 5-minute token and `60s`, that is minute 4. The margin is capped at half the token lifetime.
 - **Single-flight fallback.** If no usable token exists (expired), the calling thread fetches one synchronously. A `ReentrantLock` makes all concurrent callers share that one auth call.
 - **A failed refresh keeps the current token** until it expires.
-- **Fail fast after a failed fetch.** For `auth-server.failure-backoff` (`5s`) after the auth server fails, callers without a token get an error at once instead of queuing behind the lock for one read timeout each. With 16 workers and a 5 s timeout, the last one would otherwise wait 80 s, past the 60 s visibility timeout.
+- **Fail fast after a failed fetch.** For `app.rest.auth-server.failure-backoff` (`5s`) after the auth server fails, callers without a token get an error at once instead of queuing behind the lock for one read timeout each. With 16 workers and a 5 s timeout, the last one would otherwise wait 80 s, past the 60 s visibility timeout.
 - **A `401` drops the token and retries once.** If API Procesor rejects the token before its expiry (revoked, keys rotated), `ApiProcesorRestAdapter` calls `invalidate(token)` and repeats the call with a new token in the same delivery attempt. `invalidate` drops only the token that was rejected, so when many threads get a `401` at once, only the first one triggers a new fetch. A second `401` fails the attempt.
-- **`ApiProcesorCredentialsProvider`** extends the extension's `ConfigCredentialsProvider` and is `@Dependent @Alternative @Priority(200)`. The default provider is `@Alternative @Priority(100)`, so ours wins. It overrides only `getBearerToken` for spec `api_procesor_v1_yaml` and scheme `bearerAuth`, and delegates everything else to config.
+- **No credentials provider.** The contract has no `bearerAuth` scheme, so the generated client adds no authentication of its own: `ApiProcesorRestAdapter` reads the token from the cache and passes `Bearer <token>` as the `Authorization` argument of `createProcess`. Since the token is now an ordinary header parameter, REST client request logging for `api-procesor` would print it: keep it off too.
 - `AccessToken.toString()` never prints the token.
 
 ### Why a 15-second tick and not `every = "4m"`
@@ -114,7 +113,7 @@ The stubs live in `src/test/resources/wiremock/mappings/`. The load profile has 
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `auth-token.json`                  | Accepts query params client id `local-client`, secret `local-secret` and scope `api-procesor.process`; returns a `local-<random>` token with `expires_in` 300                                                    |
 | `auth-token-invalid-client.json`   | Priority 10 fallback: `401 invalid_client`                                                                                                                            |
-| `api-procesor-create-process.json` | Requires the Bearer token, the `attempt` query param, the three headers, `X-Source-System: poc-azure-queue` and the body fields `$.customerId`, `$.documentNumber` and `$.cardNumber`; returns `processId` equal to the path id |
+| `api-procesor-create-process.json` | Requires the Bearer token, the `attempt` query param, the headers `Authorization`, `X-Correlation-Id`, `X-Channel-Id`, `X-Request-Id` and `X-Source-System: poc-azure-queue` and the body fields `$.customerId`, `$.documentNumber` and `$.cardNumber`; returns `processId` equal to the path id |
 | `api-procesor-unauthorized.json`   | Priority 10 fallback: `401`                                                                                                                                           |
 
 `application-local.yml` points both API Procesor and the auth server to `http://localhost:8089`, with channel id `WORKER`.

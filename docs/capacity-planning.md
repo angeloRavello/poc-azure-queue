@@ -14,7 +14,7 @@ Each message spends almost all its time **waiting**: on API Procesor, on the Kaf
 
 Two consequences drive everything below:
 
-- **More CPU does not make a message faster.** Waiting on a REST call costs no CPU. Throughput grows by processing **more messages at the same time** (`worker.concurrency`), not by giving the pod more cores.
+- **More CPU does not make a message faster.** Waiting on a REST call costs no CPU. Throughput grows by processing **more messages at the same time** (`app.worker.concurrency`), not by giving the pod more cores.
 - **Autoscaling on CPU is the wrong signal.** The backlog can grow to millions of messages while CPU stays at 20%, because the pod is busy waiting. Scale on **queue length** instead.
 
 ## 2. The throughput of one pod
@@ -27,7 +27,7 @@ For a system in steady state, the number of items in progress equals the arrival
 L = λ × W
 ```
 
-Applied to one pod, with `L = worker.concurrency` messages in flight at all times:
+Applied to one pod, with `L = app.worker.concurrency` messages in flight at all times:
 
 ```
 C_pod = concurrency / W          (messages per second)
@@ -46,7 +46,7 @@ C_pod = concurrency / W          (messages per second)
 | Downstream REST API | `C_pod × replicas ≤ API capacity` | Rate limits, connection pool size, its own latency growing under load |
 | Azure queue | Total messages per second across all replicas | 2,000 msg/s per queue, 20,000 msg/s per storage account (1 KiB messages) |
 | Poller | One receive call returns at most 32 messages | About `32 / receive_latency`. With 30 ms per receive, roughly 1,000 msg/s per pod, far above `C_pod` here |
-| Visibility timeout | `W_p99 < worker.visibility-timeout` | If `W` grows under load, messages reappear while still in progress and are processed twice |
+| Visibility timeout | `W_p99 < app.worker.visibility-timeout` | If `W` grows under load, messages reappear while still in progress and are processed twice |
 | Worker threads | One platform thread per unit of `concurrency` | Fine up to a few hundred threads in 1.5 GiB. Beyond that, add replicas instead (virtual threads are not used on Java 21) |
 
 ### 2.3 Worked example
@@ -95,7 +95,7 @@ Run it against a **real Azure Storage account**, not Azurite. Azurite is fine fo
 
 1. Deploy **one** replica with production-like resources and the real downstream API, or a stub with realistic latency.
 2. Preload a backlog large enough to run for several minutes, for example 50,000 messages. One `az` call per message is too slow for this; send them in parallel with `curl` and a SAS token, as [load-testing.md](load-testing.md#33-load-the-backlog) shows.
-3. Start with `worker.concurrency=16` and measure steady throughput (`C_pod`), `W` (p50, p99), CPU and memory.
+3. Start with `app.worker.concurrency=16` and measure steady throughput (`C_pod`), `W` (p50, p99), CPU and memory.
 4. Repeat with 32, 48, 64... Stop when the first of these happens: CPU above 70%, `W` p99 growing by more than about 20%, or errors from the downstream API.
 5. Keep the last good value. That is your `concurrency` and your measured `C_pod`.
 6. Derive `t_cpu = CPU cores used / C_pod`. Check that `visibility-timeout` stays well above `W_p99` (2 to 3 times is a sane margin).
@@ -280,7 +280,7 @@ spec:
 spec:
   template:
     spec:
-      terminationGracePeriodSeconds: 30     # must exceed worker.shutdown-grace-period (20 s)
+      terminationGracePeriodSeconds: 30     # must exceed app.worker.shutdown-grace-period (20 s)
       containers:
         - name: poc-azure-queue
           ports:
@@ -302,7 +302,7 @@ spec:
 
 Liveness restarts the pod only when the poller is dead or stalled, never because Azure is unreachable. Readiness turns `DOWN` while receives fail, which pauses a rolling update instead of replacing healthy pods with broken ones. See [the consumer design, section 3.7](azure-queue-consumer.md#37-health-probes-status).
 
-When KEDA scales down, Kubernetes sends `SIGTERM`. The consumer stops polling, finishes in-flight messages within `worker.shutdown-grace-period`, and exits. Anything left unfinished is redelivered by Azure after its visibility timeout, so scaling down never loses messages. Keep `terminationGracePeriodSeconds` above the grace period, or Kubernetes kills the pod mid-drain.
+When KEDA scales down, Kubernetes sends `SIGTERM`. The consumer stops polling, finishes in-flight messages within `app.worker.shutdown-grace-period`, and exits. Anything left unfinished is redelivered by Azure after its visibility timeout, so scaling down never loses messages. Keep `terminationGracePeriodSeconds` above the grace period, or Kubernetes kills the pod mid-drain.
 
 ### 6.4 Scale to zero
 
@@ -376,7 +376,7 @@ Sizing concurrency for the average `W` exceeds the limit as soon as the API spee
 - **Concurrency sized for the slow case:** `C × W_p99 ≈ 750 × 0.85 ≈ 640` messages in flight across all pods, so the target rate holds when the API slows down.
 - **An explicit rate limiter in each pod** that caps the real rate, so a fast API cannot push it over: `rate_per_pod = target_rate / maxReplicaCount`.
 
-**The worker has no rate limiter yet.** It is a required code change for this scenario: a token bucket in front of the use case, configured with something like `worker.max-messages-per-second`. Dividing by `maxReplicaCount` makes it safe by construction: if a pod dies, the others do not speed up, so the total can only drop below the limit, never exceed it.
+**The worker has no rate limiter yet.** It is a required code change for this scenario: a token bucket in front of the use case, configured with something like `app.worker.max-messages-per-second`. Dividing by `maxReplicaCount` makes it safe by construction: if a pod dies, the others do not speed up, so the total can only drop below the limit, never exceed it.
 
 ### 7.5 Recommended configuration
 
@@ -425,13 +425,13 @@ Either way the gain is about 3.5 minutes, paid with a smaller margin against `42
 ## 8. Checklist
 
 1. Add processing-time, counter and in-flight metrics.
-2. Load test one pod against real Azure: find the best `worker.concurrency`, then record `W`, `t_cpu` and `C_pod`.
+2. Load test one pod against real Azure: find the best `app.worker.concurrency`, then record `W`, `t_cpu` and `C_pod`.
 3. Set `visibility-timeout` to 2 or 3 times `W_p99`.
 4. Validate the pod size: CPU at most 70% at peak, memory well under the limit. Set `MaxRAMPercentage` and `ActiveProcessorCount`.
 5. `minReplicaCount`: enough for normal bursts (section 4.2), at least 2 for availability.
 6. `maxReplicaCount`: `floor(min(queue limit, API limit) / C_pod)` (section 4.3).
 7. KEDA `queueLength` = `C_pod × T_target`, not the default 5.
-8. `terminationGracePeriodSeconds` above `worker.shutdown-grace-period`.
+8. `terminationGracePeriodSeconds` above `app.worker.shutdown-grace-period`.
 9. Liveness and readiness probes on the management port (9000).
 10. For a bulk job loaded while it is processed: cap the producer and add a per-pod rate limiter (section 7).
 11. Re-measure whenever the downstream latency, the message size or the pod size changes.
