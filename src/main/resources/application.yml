@@ -44,6 +44,14 @@ quarkus:
 
 # Settings owned by this application. Framework settings stay under quarkus.*.
 app:
+  # Secrets read from Azure Key Vault at startup (KeyVaultConfigSourceFactory). Each name in
+  # secret-names is exposed as app.key-vault.secrets.<name>. Empty url = disabled (local runs).
+  # Each secret property below (client-secret, encryption key, connection strings) takes its env
+  # var when set, otherwise the Key Vault value.
+  key-vault:
+    url: ${KEY_VAULT_URL:}
+    secret-names: ${KEY_VAULT_SECRET_NAMES:encryption-key,auth-client-secret,queue01-connection-string,queue02-connection-string}
+
   rest:
     # Header values from configuration, sent on every API Procesor call. The adapter passes them to
     # the generated method together with the per-call headers (Authorization, X-Request-Id, ...).
@@ -56,7 +64,7 @@ app:
     # in the background refresh-before-expiry ahead of its expiry (every 4 min for a 5-min token).
     auth-server:
       client-id: ${AUTH_CLIENT_ID}
-      client-secret: ${AUTH_CLIENT_SECRET}
+      client-secret: ${AUTH_CLIENT_SECRET:${app.key-vault.secrets.auth-client-secret}}
       scope: ${AUTH_SCOPE}
       refresh-before-expiry: ${AUTH_REFRESH_BEFORE_EXPIRY:60s}
       refresh-check-interval: ${AUTH_REFRESH_CHECK_INTERVAL:15s}
@@ -64,7 +72,7 @@ app:
 
   # AES-256 key (Base64, 32 bytes) for the fields encrypted in the Kafka event. A secret: never commit it.
   encryption:
-    key: ${ENCRYPTION_KEY}
+    key: ${ENCRYPTION_KEY:${app.key-vault.secrets.encryption-key}}
 
   kafka-producer:
     topic: ${KAFKA_TOPIC:processed-records}
@@ -74,10 +82,10 @@ app:
       queues:
         queue01:
           name: ${QUEUE01_NAME}
-          connection-string: ${QUEUE01_CONNECTION_STRING}
+          connection-string: ${QUEUE01_CONNECTION_STRING:${app.key-vault.secrets.queue01-connection-string}}
         queue02:
           name: ${QUEUE02_NAME}
-          connection-string: ${QUEUE02_CONNECTION_STRING}
+          connection-string: ${QUEUE02_CONNECTION_STRING:${app.key-vault.secrets.queue02-connection-string}}
 
   worker:
     concurrency: ${WORKER_CONCURRENCY:16}
