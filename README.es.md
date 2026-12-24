@@ -199,15 +199,15 @@ Haz lo mismo para los builds que se vayan a compartir o desplegar (`mvn package 
 | Variable | Obligatoria | Valor por defecto | Propósito |
 |---|---|---|---|
 | `QUEUE01_NAME` | sí | | Nombre de la cola de entrada |
-| `QUEUE01_CONNECTION_STRING` | sí | | Cadena de conexión de la cola de entrada |
+| `QUEUE01_CONNECTION_STRING` | sí* | | Cadena de conexión de la cola de entrada |
 | `QUEUE02_NAME` | sí | | Nombre de la cola de mensajes fallidos |
-| `QUEUE02_CONNECTION_STRING` | sí | | Cadena de conexión de la cola de mensajes fallidos |
-| `ENCRYPTION_KEY` | sí | | Base64 de 32 bytes (clave AES-256) que cifra los números de documento y de tarjeta enviados a Kafka. Es un secreto: genérala con `openssl rand -base64 32`. La aplicación falla al iniciar si falta o no mide 32 bytes. El perfil `local` tiene una clave pública, solo para desarrollo |
+| `QUEUE02_CONNECTION_STRING` | sí* | | Cadena de conexión de la cola de mensajes fallidos |
+| `ENCRYPTION_KEY` | sí* | | Base64 de 32 bytes (clave AES-256) que cifra los números de documento y de tarjeta enviados a Kafka. Es un secreto: genérala con `openssl rand -base64 32`. La aplicación falla al iniciar si falta (tanto en la variable como en Key Vault) o no mide 32 bytes. El perfil `local` tiene una clave pública, solo para desarrollo |
 | `API_PROCESOR_URL` | sí | | URL base de API Procesor |
 | `API_PROCESOR_CHANNEL_ID` | sí | | Valor enviado en `X-Channel-Id` en cada llamada |
 | `AUTH_SERVER_URL` | sí | | URL base del servidor de autenticación (`POST /oauth2/token`) |
 | `AUTH_CLIENT_ID` | sí | | Client id de OAuth |
-| `AUTH_CLIENT_SECRET` | sí | | Client secret de OAuth |
+| `AUTH_CLIENT_SECRET` | sí* | | Client secret de OAuth |
 | `AUTH_SCOPE` | sí | | Scope que se pide junto con el token |
 | `AUTH_REFRESH_BEFORE_EXPIRY` | no | `60s` | Cuánto antes de expirar se reemplaza el token (4 min para un token de 5 min) |
 | `AUTH_REFRESH_CHECK_INTERVAL` | no | `15s` | Cada cuánto el scheduler revisa si toca renovar |
@@ -221,6 +221,10 @@ Haz lo mismo para los builds que se vayan a compartir o desplegar (`mvn package 
 | `WORKER_SHUTDOWN_GRACE_PERIOD` | no | `20s` | Tiempo que tienen los mensajes en proceso para terminar al apagar |
 | `WORKER_POLLER_STALL_TIMEOUT` | no | `5m` | El liveness falla tras este tiempo sin un poll terminado |
 | `MANAGEMENT_PORT` | no | `9000` | Puerto de las sondas de salud: `/q/health/live`, `/q/health/ready` |
+| `KEY_VAULT_URL` | no | vacío | URL de Azure Key Vault. Si está definida, los cuatro secretos se leen del vault al iniciar. Vacía lo desactiva |
+| `KEY_VAULT_SECRET_NAMES` | no | los cuatro nombres de secretos | Nombres de secretos de Key Vault a leer, separados por comas |
+
+\* Opcional cuando Azure Key Vault aporta el valor (`QUEUE01_CONNECTION_STRING`, `QUEUE02_CONNECTION_STRING`, `ENCRYPTION_KEY` y `AUTH_CLIENT_SECRET`): una variable de entorno tiene prioridad; si no existe, el secreto sale de Key Vault. Consulta [docs/azure-key-vault.es.md](docs/azure-key-vault.es.md).
 
 ## Estructura del proyecto
 
@@ -237,6 +241,7 @@ src/main/java/pe/aravello/
 │   └── service/                Caso de uso: interpretar, API Procesor, cifrar, Kafka; los fallos van a queue02 (política de reintentos)
 └── infrastructure/
     ├── config/                 Ajuste del worker (@ConfigMapping)
+    │   └── keyvault/           Fuente de configuración que lee secretos de Azure Key Vault
     ├── health/                 Checks de liveness y readiness del consumidor
     ├── logging/                Vinculación de MDC para correlación de logs
     ├── rest/
@@ -286,5 +291,6 @@ Usa `mvn test`, no `mvn surefire:test`. Mockito se ejecuta como Java agent cuya 
 - [docs/api-procesor-client.es.md](docs/api-procesor-client.es.md): el cliente generado de API Procesor, el origen de cada header, el token Bearer compartido y su renovación programada.
 - [docs/azure-queue-consumer.es.md](docs/azure-queue-consumer.es.md): cómo funciona el consumidor, los casos que cubre y sus compromisos (trade-offs).
 - [docs/capacity-planning.es.md](docs/capacity-planning.es.md): cómo dimensionar pods, ajustar la concurrencia, calcular réplicas y configurar el autoescalado con KEDA según el largo de la cola.
+- [docs/azure-key-vault.es.md](docs/azure-key-vault.es.md): lectura de los secretos desde Azure Key Vault en AKS (workload identity), su carga, fallos y rotación.
 - [docs/mock-queue.es.md](docs/mock-queue.es.md): el perfil `mock-queue`, que reemplaza las dos colas por un endpoint HTTP para que el flujo corra sin Azure.
 - [docs/load-testing.es.md](docs/load-testing.es.md): prueba de carga local con miles de mensajes acumulados y un stub lento de API Procesor, y qué puede y qué no puede medir.

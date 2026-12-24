@@ -199,15 +199,15 @@ Do the same for builds meant to be shared or deployed (`mvn package -P '!local'`
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
 | `QUEUE01_NAME` | yes | | Inbound queue name |
-| `QUEUE01_CONNECTION_STRING` | yes | | Inbound queue connection string |
+| `QUEUE01_CONNECTION_STRING` | yes* | | Inbound queue connection string |
 | `QUEUE02_NAME` | yes | | Failed-message queue name |
-| `QUEUE02_CONNECTION_STRING` | yes | | Failed-message queue connection string |
-| `ENCRYPTION_KEY` | yes | | Base64 of 32 bytes (AES-256 key) that encrypts the document and card numbers sent to Kafka. A secret: generate it with `openssl rand -base64 32`. The app fails at startup if it is missing or not 32 bytes. The `local` profile has a public, development-only key |
+| `QUEUE02_CONNECTION_STRING` | yes* | | Failed-message queue connection string |
+| `ENCRYPTION_KEY` | yes* | | Base64 of 32 bytes (AES-256 key) that encrypts the document and card numbers sent to Kafka. A secret: generate it with `openssl rand -base64 32`. The app fails at startup if it is missing (from both the variable and Key Vault) or not 32 bytes. The `local` profile has a public, development-only key |
 | `API_PROCESOR_URL` | yes | | Base URL of API Procesor |
 | `API_PROCESOR_CHANNEL_ID` | yes | | Value sent in `X-Channel-Id` on every call |
 | `AUTH_SERVER_URL` | yes | | Base URL of the auth server (`POST /oauth2/token`) |
 | `AUTH_CLIENT_ID` | yes | | OAuth client id |
-| `AUTH_CLIENT_SECRET` | yes | | OAuth client secret |
+| `AUTH_CLIENT_SECRET` | yes* | | OAuth client secret |
 | `AUTH_SCOPE` | yes | | Scope requested with the token |
 | `AUTH_REFRESH_BEFORE_EXPIRY` | no | `60s` | How long before expiry the token is replaced (4 min for a 5-min token) |
 | `AUTH_REFRESH_CHECK_INTERVAL` | no | `15s` | How often the scheduler checks whether a refresh is due |
@@ -221,6 +221,10 @@ Do the same for builds meant to be shared or deployed (`mvn package -P '!local'`
 | `WORKER_SHUTDOWN_GRACE_PERIOD` | no | `20s` | Time in-flight messages get to finish on shutdown |
 | `WORKER_POLLER_STALL_TIMEOUT` | no | `5m` | Liveness fails after this long without a finished poll |
 | `MANAGEMENT_PORT` | no | `9000` | Port of the health probes: `/q/health/live`, `/q/health/ready` |
+| `KEY_VAULT_URL` | no | empty | Azure Key Vault URL. When set, the four secrets are read from the vault at startup. Empty disables it |
+| `KEY_VAULT_SECRET_NAMES` | no | the four secret names | Comma-separated Key Vault secret names to read |
+
+\* Optional when Azure Key Vault supplies the value (`QUEUE01_CONNECTION_STRING`, `QUEUE02_CONNECTION_STRING`, `ENCRYPTION_KEY` and `AUTH_CLIENT_SECRET`): an environment variable wins, otherwise the secret comes from Key Vault. See [docs/azure-key-vault.md](docs/azure-key-vault.md).
 
 ## Project structure
 
@@ -237,6 +241,7 @@ src/main/java/pe/aravello/
 │   └── service/                Use case: parse, API Procesor, encrypt, Kafka; failures go to queue02 (retry policy)
 └── infrastructure/
     ├── config/                 Worker tuning (@ConfigMapping)
+    │   └── keyvault/           Config source that reads secrets from Azure Key Vault
     ├── health/                 Liveness and readiness checks of the consumer
     ├── logging/                MDC binding for log correlation
     ├── rest/
@@ -286,5 +291,6 @@ Use `mvn test`, not `mvn surefire:test`. Mockito runs as a Java agent whose path
 - [docs/api-procesor-client.md](docs/api-procesor-client.md): the generated API Procesor client, header sources, the shared Bearer token and its scheduled refresh.
 - [docs/azure-queue-consumer.md](docs/azure-queue-consumer.md): how the consumer works, the cases it covers, and its trade-offs.
 - [docs/capacity-planning.md](docs/capacity-planning.md): how to size pods, tune concurrency, compute replicas and configure KEDA autoscaling on queue length.
+- [docs/azure-key-vault.md](docs/azure-key-vault.md): reading the secrets from Azure Key Vault on AKS (workload identity), loading them, failures and rotation.
 - [docs/mock-queue.md](docs/mock-queue.md): the `mock-queue` profile, which replaces both queues with an HTTP endpoint so the flow runs without Azure.
 - [docs/load-testing.md](docs/load-testing.md): local load test with a backlog of thousands of messages and a slow API Procesor stub, and what it can and cannot measure.
