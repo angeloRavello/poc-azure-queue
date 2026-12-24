@@ -149,6 +149,7 @@ Every pod runs with **1.5 GiB RAM and 2 CPUs**, and **multiple replicas** consum
   - Change both versions in the same commit; never leave them out of sync.
   - `CLAUDE.md` is guidance for Claude, not user documentation, and stays in English only.
 - **Tools must not need admin rights.** Corporate machines often block admin access and package managers. Recommend portable ZIPs or per-user installers (Node.js ZIP, Azure CLI ZIP, Storage Explorer "Install for me only"). Never suggest `winget`, Chocolatey or other package managers, global installs (`npm install -g`) or MSI installers that need elevation. Install project tools in a local, git-ignored folder when possible, so deleting the folder resets them.
+- **Environment variable contract.** `docs/environment-variables.md` (and its twin) holds the full `.env.example` content: every `${VAR}` that `application.yml` reads. When a property gains or loses a variable, update both docs and `.env.example` (if it exists) in the same commit. Claude Code permissions block writing `.env*` files here, so the user creates `.env.example` from that block.
 - **Validate commands before documenting them**, at least in **cmd** and Git Bash on Windows. Show a cmd variant wherever the syntax differs: quoting (cmd has no single quotes), `set` vs `export`, `%VAR%`, `for /f` instead of `read`, backslashes in paths.
 
 ## Git workflow
